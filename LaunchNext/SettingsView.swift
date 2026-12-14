@@ -325,13 +325,6 @@ private func scopedPageIndicatorOffsetBinding() -> Binding<Double> {
     )
 }
 
-private func scopedPageIndicatorTopPaddingBinding() -> Binding<Double> {
-    Binding(
-        get: { appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode) },
-        set: { appStore.setScopedPageIndicatorTopPadding($0, for: selectedAppearanceLayoutMode) }
-    )
-}
-
 private func scopedPerDisplayIndicatorBinding() -> Binding<Bool> {
     Binding(
         get: { appStore.scopedPageIndicatorPerDisplayEnabled(for: selectedAppearanceLayoutMode) },
@@ -3562,30 +3555,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             },
             set: { newValue in
                 scheduleIndicatorOverrideUpdate {
-                    let current = appStore.scopedPageIndicatorOverride(for: screenID, mode: selectedAppearanceLayoutMode)
-                        ?? AppStore.PageIndicatorOverride(offset: appStore.scopedPageIndicatorOffset(for: selectedAppearanceLayoutMode),
-                                                          topPadding: appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode))
                     appStore.setScopedPageIndicatorOverride(AppStore.PageIndicatorOverride(offset: newValue,
-                                                                                           topPadding: current.topPadding),
-                                                            for: screenID,
-                                                            mode: selectedAppearanceLayoutMode)
-                }
-            }
-        )
-    }
-
-    private func indicatorTopPaddingBinding(for screenID: String) -> Binding<Double> {
-        Binding(
-            get: {
-                appStore.scopedPageIndicatorOverride(for: screenID, mode: selectedAppearanceLayoutMode)?.topPadding
-                ?? appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode)
-            },
-            set: { newValue in
-                scheduleIndicatorOverrideUpdate {
-                    let current = appStore.scopedPageIndicatorOverride(for: screenID, mode: selectedAppearanceLayoutMode)
-                        ?? AppStore.PageIndicatorOverride(offset: appStore.scopedPageIndicatorOffset(for: selectedAppearanceLayoutMode),
-                                                          topPadding: appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode))
-                    appStore.setScopedPageIndicatorOverride(AppStore.PageIndicatorOverride(offset: current.offset,
                                                                                            topPadding: newValue),
                                                             for: screenID,
                                                             mode: selectedAppearanceLayoutMode)
@@ -3640,8 +3610,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         let useCustom = indicatorCustomBinding(for: entry.id)
         let offsetValue = appStore.scopedPageIndicatorOverride(for: entry.id, mode: selectedAppearanceLayoutMode)?.offset
             ?? appStore.scopedPageIndicatorOffset(for: selectedAppearanceLayoutMode)
-        let topPaddingValue = appStore.scopedPageIndicatorOverride(for: entry.id, mode: selectedAppearanceLayoutMode)?.topPadding
-            ?? appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
@@ -3676,7 +3644,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    Slider(value: indicatorOffsetBinding(for: entry.id), in: 0...80)
+                    Slider(value: indicatorOffsetBinding(for: entry.id), in: 0...80, step: 1)
 
                     HStack {
                         Text("0").font(.footnote)
@@ -3685,17 +3653,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         Spacer()
                         Text("80").font(.footnote)
                     }
-
-                    HStack {
-                        Text(appStore.localized(.pageIndicatorTopPaddingLabel))
-                            .font(.caption)
-                        Spacer()
-                        Text(String(format: "%.0f", topPaddingValue))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(value: indicatorTopPaddingBinding(for: entry.id),
-                           in: AppStore.pageIndicatorTopPaddingRange)
                 }
             }
         }
@@ -4720,14 +4677,22 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
             }
 
             if !appStore.isFullscreenMode {
-                WindowDimensionLimitField(title: appStore.localized(.windowMaxWidthTitle),
-                                          automatic: appStore.localized(.windowSizeAutomatic),
-                                          value: $appStore.compactWindowMaxWidth)
-                    .help(appStore.localized(.windowSizeLimitHint))
-                WindowDimensionLimitField(title: appStore.localized(.windowMaxHeightTitle),
-                                          automatic: appStore.localized(.windowSizeAutomatic),
-                                          value: $appStore.compactWindowMaxHeight)
-                    .help(appStore.localized(.windowSizeLimitHint))
+                if let delegate = AppDelegate.shared, let screen = delegate.launchpadWindow?.screen ?? NSScreen.main {
+                    let base = delegate.gridReferenceFrame(for: screen)
+                    WindowDimensionField(title: appStore.localized(.windowMaxWidthTitle),
+                                         automatic: appStore.localized(.windowSizeAutomatic),
+                                         base: Int(base.width.rounded()), limit: Int(screen.visibleFrame.width),
+                                         minimumDelta: CompactWindowLayout.minimumWidthDelta,
+                                         delta: $appStore.compactWindowWidthDelta)
+                    WindowDimensionField(title: appStore.localized(.windowMaxHeightTitle),
+                                         automatic: appStore.localized(.windowSizeAutomatic),
+                                         base: Int(base.height.rounded()), limit: Int(screen.visibleFrame.height),
+                                         minimumDelta: CompactWindowLayout.minimumHeightDelta,
+                                         delta: $appStore.compactWindowHeightDelta)
+                    Text(appStore.localized(.windowSizeLimitHint))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(appStore.localized(.windowShadowTitle))
                         .fixedSize(horizontal: false, vertical: true)
@@ -5017,6 +4982,30 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                     .opacity(appStore.backgroundImageEnabled ? 1 : 0.45)
                     .help(appStore.localized(appStore.backgroundImageEnabled
                         ? .backgroundStyleUnfilteredMemoryHint : .backgroundStyleUnfilteredRequiresImage))
+            }
+            if selectedBackgroundStyle == .glass {
+                VStack(spacing: 6) {
+                    HStack {
+                        Text(appStore.localized(.glassIntensity))
+                        Text(appStore.glassIntensity, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(appStore.localized(.defaultOption)) {
+                            appStore.glassIntensity = AppStore.defaultGlassIntensity
+                        }
+                        .disabled(appStore.glassIntensity == AppStore.defaultGlassIntensity)
+                    }
+                    Slider(value: $appStore.glassIntensity, in: 0...1, step: 0.01)
+                        .accessibilityLabel(appStore.localized(.glassIntensity))
+                    HStack {
+                        Text(appStore.localized(.glassClear))
+                        Spacer()
+                        Text(appStore.localized(.glassTinted))
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
             }
             if !appStore.backgroundImageEnabled || selectedBackgroundStyle == .unfiltered {
                 Text(appStore.localized(appStore.backgroundImageEnabled
@@ -5533,8 +5522,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(appStore.localized(.gridSizeChangeWarning))
-                Text(appStore.localized(.pageIndicatorHint))
-                    .foregroundStyle(.tertiary)
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -5605,34 +5592,13 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         layoutModeScopeControl()
                     }
                 }
-                Slider(value: scopedPageIndicatorOffsetBinding(), in: 0...80)
+                Slider(value: scopedPageIndicatorOffsetBinding(), in: 0...80, step: 1)
                 HStack {
                     Text("0").font(.footnote)
                     Spacer()
                     Text(String(format: "%.0f", appStore.scopedPageIndicatorOffset(for: selectedAppearanceLayoutMode))).font(.footnote)
                     Spacer()
                     Text("80").font(.footnote)
-                }
-            }
-            .disabled(selectedScopePerDisplayEnabled)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(appStore.localized(.pageIndicatorTopPaddingLabel))
-                        .font(.headline)
-                    Spacer()
-                    if !selectedScopePerDisplayEnabled {
-                        layoutModeScopeControl()
-                    }
-                }
-                Slider(value: scopedPageIndicatorTopPaddingBinding(),
-                       in: AppStore.pageIndicatorTopPaddingRange)
-                HStack {
-                    Text(String(format: "%.0f", AppStore.pageIndicatorTopPaddingRange.lowerBound)).font(.footnote)
-                    Spacer()
-                    Text(String(format: "%.0f", appStore.scopedPageIndicatorTopPadding(for: selectedAppearanceLayoutMode))).font(.footnote)
-                    Spacer()
-                    Text(String(format: "%.0f", AppStore.pageIndicatorTopPaddingRange.upperBound)).font(.footnote)
                 }
             }
             .disabled(selectedScopePerDisplayEnabled)
@@ -6457,39 +6423,55 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 // Commit on Return or focus loss so typing does not repeatedly resize the window.
-private struct WindowDimensionLimitField: View {
+private struct WindowDimensionField: View {
     let title: String
     let automatic: String
-    @Binding var value: Int
+    let base: Int
+    let limit: Int
+    let minimumDelta: Int
+    @Binding var delta: Int
     @State private var draft = ""
     @FocusState private var isFocused: Bool
 
+    private var minimum: Int { base + minimumDelta }
+    private var dimension: Int { base + min(limit - base, max(minimumDelta, delta)) }
+
     var body: some View {
-        HStack {
-            Text(title).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            TextField(automatic, text: $draft)
-                .textFieldStyle(.roundedBorder)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 128)
-                .focused($isFocused)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                TextField(automatic, text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 76)
+                    .focused($isFocused)
+                    .accessibilityLabel(title)
+                    .onSubmit { commit() }
+                Text("pt").foregroundStyle(.secondary)
+                Button(automatic) { delta = 0; syncDraft() }
+                    .disabled(delta == 0)
+            }
+            Slider(value: Binding(get: { Double(dimension) },
+                                  set: { delta = Int($0.rounded()) - base }),
+                   in: Double(minimum)...Double(limit), step: 1)
                 .accessibilityLabel(title)
-                .onSubmit { commit() }
-            Text("pt").foregroundStyle(.secondary)
         }
         .onAppear { syncDraft() }
-        .onChange(of: value) { _, _ in syncDraft() }
+        .onChange(of: dimension) { _, _ in syncDraft() }
         .onChange(of: isFocused) { _, focused in
             if !focused { commit() }
         }
     }
 
-    private func syncDraft() { draft = value == 0 ? "" : String(value) }
+    private func syncDraft() { draft = String(dimension) }
 
     private func commit() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { value = 0 }
-        else if let number = Int(text), number >= 0 { value = number }
+        if text.isEmpty || text == "0" { delta = 0 }
+        else if let number = Int(text), number > 0 {
+            delta = min(limit, max(minimum, number)) - base
+        }
         syncDraft()
     }
 }

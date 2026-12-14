@@ -860,6 +860,11 @@ private struct FolderSurfaceModifier: ViewModifier {
         } else {
             content.liquidGlass(in: RoundedRectangle(cornerRadius: 30))
                 .clipShape(RoundedRectangle(cornerRadius: 30))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 30)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
                 .transition(LNAnimations.folderOpenTransition)
         }
     }

@@ -45,8 +45,7 @@ final class FolderGlassOverlay: NSView {
             previewHost = source.name == "creationGlass" ? NSView() : nil
             previewHost?.wantsLayer = true
             glass.style = .clear
-            let content = NSView()
-            content.wantsLayer = true
+            let content = GlassEdgeContentView(frame: .zero)
             // A creation target stays full-sized while only its backplate grows.
             // Keep its shared bitmap outside the glass content clipping bounds.
             if let previewHost {
@@ -281,7 +280,10 @@ final class FolderGlassOverlay: NSView {
             if entry.glass.superview !== parent { parent.addSubview(entry.glass) }
             if entry.glass.frame != glassRect { entry.glass.frame = glassRect }
             let radius = glassRect.width * 0.25
-            if entry.glass.cornerRadius != radius { entry.glass.cornerRadius = radius }
+            if entry.glass.cornerRadius != radius {
+                entry.glass.cornerRadius = radius
+                entry.glass.contentView?.layer?.cornerRadius = radius
+            }
             if entry.glass.layer?.zPosition != container.zPosition {
                 entry.glass.layer?.zPosition = container.zPosition
             }

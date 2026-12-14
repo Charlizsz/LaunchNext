@@ -8,6 +8,30 @@ extension Color {
     }
 }
 
+// Keep the edge separate from the glass tint and the interactive content.
+final class GlassEdgeContentView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.borderWidth = 1
+        layer?.cornerCurve = .continuous
+        updateEdgeColor()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateEdgeColor()
+    }
+
+    private func updateEdgeColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+        }
+    }
+}
+
 // MARK: - Font Extensions
 extension Font {
     static var `default`: Font {

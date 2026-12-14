@@ -167,6 +167,11 @@ private struct LaunchpadItemButtonContent: View {
                         .foregroundStyle(Color.clear)
                         .frame(width: iconSize * 0.8, height: iconSize * 0.8)
                         .liquidGlass(in: RoundedRectangle(cornerRadius: iconSize * 0.18))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: iconSize * 0.18)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        }
                         .shadow(color: .black.opacity(0.12), radius: 1, x: 0, y: 0.5)
                 }
 

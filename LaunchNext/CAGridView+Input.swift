@@ -1102,13 +1102,13 @@ extension CAGridView {
         let match = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
         if match == .darkAqua {
             return (NSColor.white.withAlphaComponent(0.08),
-                    NSColor.white.withAlphaComponent(0.2),
+                    NSColor.white.withAlphaComponent(0.25),
                     0.15,
                     3,
                     CGSize(width: 0, height: -1))
         }
         return (NSColor.white.withAlphaComponent(0.7),
-                NSColor.white.withAlphaComponent(0.75),
+                NSColor.black.withAlphaComponent(0.12),
                 0.2,
                 4,
                 CGSize(width: 0, height: -1))

@@ -12,6 +12,33 @@ extension Notification.Name {
 }
 
 class BorderlessWindow: NSWindow {
+    weak var folderHost: CAFolderPresentationHost?
+    private var consumingFolderClick = false
+    private(set) var pressBeganWithFolder = false
+
+    override func sendEvent(_ event: NSEvent) {
+        // Own the complete click before AppKit chooses a target. Closing the
+        // folder on mouse-down can expose the grid before mouse-up arrives.
+        switch event.type {
+        case .leftMouseDown:
+            // The folder may disappear before SwiftUI finishes recognizing a
+            // margin tap. Remember the owner until the next independent press.
+            pressBeganWithFolder = AppDelegate.shared?.appStore.openFolder != nil
+                || folderHost?.isPresentingFolder == true
+            consumingFolderClick = folderHost?.consumeBackdropPress(event) == true
+            if consumingFolderClick { return }
+        case .leftMouseDragged where consumingFolderClick:
+            return
+        case .leftMouseUp where consumingFolderClick:
+            consumingFolderClick = false
+            return
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
+
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
@@ -48,6 +75,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     private var isAnimatingWindow = false
     private var pendingShow = false
     private var pendingHide = false
+    private var outsideClickMonitor: Any?
+    private var isHidingLauncher = false
     private var isHeadlessCLIRuntime = false
     private var isHeadlessTUIRuntime = false
     private var isPerformingExternalSystemDrag = false
@@ -1382,7 +1411,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         window?.collectionBehavior = [.transient, .canJoinAllApplications, .fullScreenAuxiliary, .ignoresCycle]
         window?.isOpaque = false
         window?.backgroundColor = .clear
-        window?.contentAspectRatio = NSSize(width: 4, height: 3)
         if let window { updateMinimumWindowSize(window, for: screen) }
         
         configureModelLayerIfNeeded()
@@ -1547,6 +1575,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         startPendingWindowTransition()
     }
     
+    /// Shared by the outer margins, header and all empty cells in the grid.
+    func handleLauncherBackgroundClick() {
+        guard !appStore.isSetting, !appStore.isFolderNameEditing else { return }
+        if appStore.openFolder != nil {
+            appStore.openFolder = nil
+            return
+        }
+        guard (window as? BorderlessWindow)?.pressBeganWithFolder != true else { return }
+        hideWindow()
+    }
+
     func hideWindow() {
         pendingHide = true
         pendingShow = false
@@ -1620,7 +1659,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         guard let window = window else { return }
         let screen = getCurrentActiveScreen() ?? NSScreen.main!
         updateMinimumWindowSize(window, for: screen)
-        window.contentAspectRatio = isFullscreen ? NSSize(width: 0, height: 0) : NSSize(width: 4, height: 3)
         window.setFrame(isFullscreen ? screen.frame : calculateContentRect(for: screen), display: true)
         applyCornerRadius()
     }
@@ -1639,14 +1677,41 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         contentView.layer?.masksToBounds = true
     }
     
+    private var hasPaginationFooter = false
+
+    func updatePaginationFooter(visible: Bool) {
+        hasPaginationFooter = visible
+        refreshCompactFrame()
+    }
+
+    func refreshCompactFrame() {
+        guard !appStore.isFullscreenMode, let window, let screen = window.screen else { return }
+        let target = calculateContentRect(for: screen)
+        if window.frame != target { window.setFrame(target, display: true, animate: false) }
+    }
+
     private func calculateContentRect(for screen: NSScreen) -> NSRect {
+        let spacing = appStore.effectivePageIndicatorOffset(for: AppStore.screenIdentifier(for: screen))
+        return CompactWindowLayout.withIndicator(singlePageFrame(for: screen), in: screen.visibleFrame,
+                                                 spacing: hasPaginationFooter ? CGFloat(spacing) : nil)
+    }
+
+    func singlePageFrame(for screen: NSScreen) -> NSRect {
+        CompactWindowLayout.adjusted(gridReferenceFrame(for: screen), in: screen.visibleFrame,
+                                     widthDelta: appStore.compactWindowWidthDelta,
+                                     heightDelta: appStore.compactWindowHeightDelta)
+    }
+
+    func gridReferenceFrame(for screen: NSScreen) -> NSRect {
         CompactWindowLayout.frame(in: screen.visibleFrame, minimum: minimumContentSize,
                                   maximumWidth: appStore.compactWindowMaxWidth,
                                   maximumHeight: appStore.compactWindowMaxHeight)
     }
 
     private func updateMinimumWindowSize(_ window: NSWindow, for screen: NSScreen) {
-        let size = CompactWindowLayout.minimumSize(in: screen.visibleFrame, preferred: minimumContentSize)
+        let minimum = CompactWindowLayout.minimumSize(in: screen.visibleFrame, preferred: minimumContentSize)
+        let size = CGSize(width: minimum.width + CGFloat(CompactWindowLayout.minimumWidthDelta),
+                          height: minimum.height + CGFloat(CompactWindowLayout.minimumHeightDelta))
         window.contentMinSize = size
         window.minSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
     }
@@ -1697,6 +1762,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
 
         lastShowAt = Date()
         windowIsVisible = true
+        startOutsideClickMonitor()
         updateSystemUIVisibility()
         appStore.reconcileApplicationsOnWindowShow()
         SoundManager.shared.play(.launchpadOpen)
@@ -1705,8 +1771,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         let finalizeShow: () -> Void = {
             self.windowIsVisible = true
             self.updateSystemUIVisibility()
-            // Ensure focus after animation completes
+            // Do not reclaim focus after an outside click during the fade-in.
             DispatchQueue.main.async {
+                guard NSApp.isActive, !self.pendingHide, !self.isHidingLauncher,
+                      self.windowIsVisible, !self.appStore.isSetting else { return }
                 self.window?.makeKey()
                 self.window?.makeMain()
             }
@@ -1727,10 +1795,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         pendingHide = false
         guard let window = window else { return }
 
+        isHidingLauncher = true
+        stopOutsideClickMonitor()
         let shouldPlaySound = windowIsVisible && !isTerminating
 
         let finalize: () -> Void = {
             self.windowIsVisible = false
+            self.isHidingLauncher = false
             self.updateSystemUIVisibility()
             window.orderOut(nil)
             window.alphaValue = 1
@@ -1798,14 +1869,64 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         return sender.frameRect(forContentRect: NSRect(origin: .zero, size: clamped)).size
     }
     
-    func windowDidResignKey(_ notification: Notification) { autoHideIfNeeded() }
-    func windowDidResignMain(_ notification: Notification) { autoHideIfNeeded() }
-    private func autoHideIfNeeded() {
-        guard !isPerformingExternalSystemDrag else { return }
-        guard !appStore.isSetting else { return }
-        hideWindow()
+    private var canAutoHide: Bool {
+        windowIsVisible && !isHidingLauncher && !pendingHide && !isTerminating
+            && !isPerformingExternalSystemDrag && !appStore.isSetting && activeModalDialogCount == 0
     }
-    
+
+    // Another app can already own focus after the folder closes. Its next
+    // click then produces no new key/main notification for our window.
+    private func startOutsideClickMonitor() {
+        guard outsideClickMonitor == nil else { return }
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            guard let self, self.canAutoHide, let launcher = self.window, launcher.isVisible,
+                  !launcher.frame.contains(NSEvent.mouseLocation) else { return }
+            self.hideWindow()
+        }
+    }
+
+    private func stopOutsideClickMonitor() {
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+        outsideClickMonitor = nil
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        scheduleAutoHide()
+    }
+
+    func windowDidResignKey(_ notification: Notification) { scheduleAutoHide() }
+    func windowDidResignMain(_ notification: Notification) { scheduleAutoHide() }
+
+    private var autoHideScheduled = false
+
+    private func scheduleAutoHide() {
+        guard canAutoHide, let launcher = window as? BorderlessWindow,
+              launcher.isVisible, !autoHideScheduled else { return }
+
+        // Keep folder dismissal local to this gesture, even if removing the
+        // hosting view briefly changes both key and main window status.
+        let insideFolderBackdrop = launcher.folderHost?.isPresentingFolder == true
+            && NSEvent.pressedMouseButtons & 1 != 0
+            && launcher.contentLayoutRect.contains(launcher.mouseLocationOutsideOfEventStream)
+        autoHideScheduled = true
+        DispatchQueue.main.async { [weak self, weak launcher] in
+            guard let self else { return }
+            self.autoHideScheduled = false
+            guard self.canAutoHide, let launcher, launcher === self.window, launcher.isVisible else { return }
+            if insideFolderBackdrop && launcher.frame.contains(NSEvent.mouseLocation) {
+                if self.appStore.openFolder != nil, !self.appStore.isFolderNameEditing {
+                    self.appStore.openFolder = nil
+                }
+                if NSApp.isActive { launcher.makeKeyAndOrderFront(nil) }
+                return
+            }
+            guard !NSApp.isActive || (!launcher.isKeyWindow && !launcher.isMainWindow) else { return }
+            self.hideWindow()
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if isHeadlessCLIRuntime {
             // TUI/CLI helper process should not absorb Dock reopen events.
@@ -1828,6 +1949,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopOutsideClickMonitor()
         stopCLIEndpointMonitor()
         ControllerInputManager.shared.stop()
     }
@@ -1846,7 +1968,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         guard let view = sender.view else { return }
         let p = sender.location(in: view)
         if let hit = view.hitTest(p), isInteractiveView(hit) { return }
-        hideWindow()
+        handleLauncherBackgroundClick()
     }
 
     // MARK: - NSGestureRecognizerDelegate

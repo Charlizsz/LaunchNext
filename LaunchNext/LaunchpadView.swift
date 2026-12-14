@@ -99,6 +99,7 @@ private extension View {
     @ViewBuilder
     func launchpadBackgroundStyle(_ style: AppStore.BackgroundStyle,
                                   cornerRadius: CGFloat,
+                                  glassIntensity: Double,
                                   forcedColor: Color? = nil,
                                   maskColor: Color? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -107,11 +108,25 @@ private extension View {
         } else {
             switch style {
             case .glass:
-                let base = self.liquidGlass(in: shape)
-                if let maskColor {
-                    base.background(maskColor, in: shape)
-                } else {
-                    base
+                // Composite only the material. Keep foreground controls fully opaque
+                // and preserve their identity while the slider crosses the midpoint.
+                self.background {
+                    ZStack {
+                        if let maskColor { shape.fill(maskColor) }
+                        if glassIntensity < 0.5 {
+                            Color.clear.glassEffect(.clear, in: shape)
+                                .opacity(1 - 2 * glassIntensity)
+                        }
+                        if glassIntensity > 0 {
+                            Color.clear.glassEffect(.regular, in: shape)
+                                .opacity(min(1, 2 * glassIntensity))
+                        }
+                        if glassIntensity > 0.5 {
+                            shape.fill(Color(nsColor: .windowBackgroundColor)
+                                .opacity((glassIntensity - 0.5) * 1.7))
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
             case .blur:
                 let base = self.background(.ultraThinMaterial, in: shape)
@@ -205,15 +220,23 @@ struct LaunchpadView: View {
     @StateObject private var folderPresentation = CAFolderPresentationController()
 
     private var isFolderOpen: Bool { appStore.openFolder != nil }
-    private var currentScreenID: String? {
-        let screen = NSApp.keyWindow?.screen ?? NSScreen.main
-        return screen.map { AppStore.screenIdentifier(for: $0) }
+    @State private var launcherScreen: NSScreen?
+    private var displayScreen: NSScreen? {
+        launcherScreen ?? AppDelegate.shared?.launchpadWindow?.screen ?? NSScreen.main
     }
     
+    private var windowMargins: CGSize {
+        guard !appStore.isFullscreenMode, let screen = displayScreen, let delegate = AppDelegate.shared else { return .zero }
+        let base = delegate.gridReferenceFrame(for: screen)
+        let adjusted = delegate.singlePageFrame(for: screen)
+        return CGSize(width: (adjusted.width - base.width) / 2, height: (adjusted.height - base.height) / 2)
+    }
+
     private var config: GridConfig {
         GridConfig(isFullscreen: appStore.isFullscreenMode,
                    columns: appStore.gridColumnsPerPage,
                    rows: appStore.gridRowsPerPage,
+                   extraPageSpacing: max(0, windowMargins.width * 2),
                    columnSpacing: CGFloat(appStore.iconColumnSpacing),
                    rowSpacing: CGFloat(appStore.iconRowSpacing))
     }
@@ -382,6 +405,7 @@ struct LaunchpadView: View {
          .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeScreenNotification)) { notification in
              guard let changedWindow = notification.object as? NSWindow,
                    changedWindow === AppDelegate.shared?.launchpadWindow else { return }
+             launcherScreen = changedWindow.screen
              // A window can report its screen again when it is shown. Validate
              // the display/context instead of discarding a settled frame.
              refreshBackgroundImage(reason: .contextChecked)
@@ -572,15 +596,58 @@ struct LaunchpadView: View {
         }
         .ignoresSafeArea()
         .overlay(launchpadInteractionOverlay)
+        // A transparent borderless window can pass blank pixels through to
+        // another app before sendEvent runs. Back the entire rounded surface.
+        .background {
+            RoundedRectangle(cornerRadius: config.isFullscreen ? 0 : 30, style: .continuous)
+                .fill(Color.black.opacity(0.01))
+                .allowsHitTesting(false)
+        }
     }
 
     private var launchpadStyledContent: some View {
-        GeometryReader { geo in
-            launchpadMainContent(in: geo)
+        let count = pages.count
+        let visible = !appStore.shouldShowOnboarding && count > 1
+        let screen = displayScreen
+        let spacing = CGFloat(appStore.effectivePageIndicatorOffset(for: screen.map { AppStore.screenIdentifier(for: $0) })).rounded()
+        let compactSpacing: CGFloat? = visible && !config.isFullscreen ? spacing : nil
+        let inset = CompactWindowLayout.edgeInset
+        let margins = windowMargins
+        return GeometryReader { outer in
+            let baseHeight = screen.flatMap { AppDelegate.shared?.singlePageFrame(for: $0).height } ?? outer.size.height
+            let height = config.isFullscreen ? outer.size.height : baseHeight
+            // Keep the grid at its single-page height even during the AppKit resize.
+            GeometryReader { geo in
+                launchpadMainContent(in: geo)
+            }
+            .padding(.horizontal, inset + margins.width)
+            .padding(.vertical, inset + margins.height)
+            .frame(height: height, alignment: .top)
+
+            if visible {
+                // Center the dots between the last grid row and the window edge.
+                // Fullscreen already reserves a lower margin and cannot grow.
+                let footer = config.isFullscreen
+                    ? min(inset + 2 * (height - 2 * inset) * config.bottomPadding,
+                          2 * inset + CompactWindowLayout.indicatorHeight + 2 * spacing)
+                    : max(0, outer.size.height - height + 2 * inset + margins.height)
+                LaunchpadPageIndicator(pageCount: count,
+                                      currentPage: appStore.currentPage,
+                                      isActive: !isFolderOpen && isWindowVisible,
+                                      backgroundStyle: resolvedWallpaperControlStyle) { index in
+                    navigateToPage(index)
+                }
+                .position(x: outer.size.width / 2, y: outer.size.height - footer / 2)
+                .opacity(isFolderOpen ? 0.1 : 1)
+                .allowsHitTesting(!isFolderOpen)
+            }
         }
-        .padding()
+        .onChange(of: compactSpacing, initial: true) { _, value in
+            AppDelegate.shared?.updatePaginationFooter(visible: value != nil)
+        }
         .launchpadBackgroundStyle(effectiveBackgroundStyle,
                                   cornerRadius: appStore.isFullscreenMode ? 0 : 30,
+                                  glassIntensity: appStore.glassIntensity,
                                   forcedColor: appStore.developmentBackgroundOverride.color,
                                   maskColor: appStore.backgroundMaskColor(for: colorScheme))
     }
@@ -646,22 +713,16 @@ struct LaunchpadView: View {
               !appStore.isSetting,
               !appStore.isFolderNameEditing,
               draggingItem == nil else { return }
-        AppDelegate.shared?.hideWindow()
+        AppDelegate.shared?.handleLauncherBackgroundClick()
     }
 
     private func launchpadMainContent(in geo: GeometryProxy) -> some View {
-        let headerEdgePadding: CGFloat = 16
+        let headerEdgePadding = CompactWindowLayout.edgeInset
         let searchGridSpacing = headerEdgePadding * 2
-        let showsPageIndicator = !appStore.shouldShowOnboarding && pages.count > 1
-        // The window already has outer padding. Match the header's extra inset
-        // when there is no pagination footer to provide bottom breathing room.
-        let singlePageBottomPadding: CGFloat = !config.isFullscreen && !appStore.shouldShowOnboarding && !showsPageIndicator ? headerEdgePadding : 0
+        let singlePageBottomPadding: CGFloat = !config.isFullscreen && !appStore.shouldShowOnboarding ? headerEdgePadding : 0
         let actualTopPadding = config.isFullscreen ? geo.size.height * config.topPadding : 0
         let actualBottomPadding = config.isFullscreen ? geo.size.height * config.bottomPadding : 0
         let actualHorizontalPadding = config.isFullscreen ? geo.size.width * config.horizontalPadding : 0
-        let indicatorTopPadding = appStore.effectivePageIndicatorTopPadding(for: currentScreenID)
-        let indicatorOffset = appStore.effectivePageIndicatorOffset(for: currentScreenID)
-
         return VStack {
             // 在顶部添加动态padding（全屏模式）
             if config.isFullscreen {
@@ -684,7 +745,8 @@ struct LaunchpadView: View {
                 .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.13 : 0.10), lineWidth: 1)
+                        .allowsHitTesting(false)
                 )
                 .frame(maxWidth: 480)
                 .disabled(isFolderOpen)
@@ -768,20 +830,6 @@ struct LaunchpadView: View {
             }
             .opacity(appStore.shouldShowOnboarding ? 1 : postOnboardingGridOpacity)
             .scaleEffect(appStore.shouldShowOnboarding ? 1 : postOnboardingGridScale)
-
-            // Shared by both renderers; hover material stays local to this row.
-            if showsPageIndicator {
-                LaunchpadPageIndicator(pageCount: pages.count,
-                                      currentPage: appStore.currentPage,
-                                      isActive: !isFolderOpen && isWindowVisible,
-                                      backgroundStyle: resolvedWallpaperControlStyle) { index in
-                    navigateToPage(index)
-                }
-                .padding(.top, CGFloat(indicatorTopPadding))
-                .padding(.bottom, CGFloat(indicatorOffset))
-                .opacity(isFolderOpen ? 0.1 : 1)
-                .allowsHitTesting(!isFolderOpen)
-            }
 
             // 在页面指示圆点下方添加动态padding
             if config.isFullscreen {
@@ -921,8 +969,10 @@ struct LaunchpadView: View {
                 let w = proxy.size.width
                 let h = proxy.size.height
                 let topSafe = max(0, headerTotalHeight)
-                let bottomPad = max(config.isFullscreen ? h * config.bottomPadding : 0, 24)
-                let sidePad = max(config.isFullscreen ? w * config.horizontalPadding : 0, 24)
+                let margins = windowMargins
+                let bottomPad: CGFloat = pages.count > 1 ? min(16, max(0, 16 + margins.height / 2))
+                    : (config.isFullscreen ? max(h * config.bottomPadding, 24) : 24 + margins.height)
+                let sidePad = config.isFullscreen ? max(w * config.horizontalPadding, 24) : 24 + margins.width
 
                 // Header area: pass through.
                 VStack(spacing: 0) {
@@ -935,9 +985,7 @@ struct LaunchpadView: View {
                         .frame(height: bottomPad)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if appStore.openFolder == nil && !appStore.isFolderNameEditing && !appStore.isSetting {
-                                AppDelegate.shared?.hideWindow()
-                            }
+                            AppDelegate.shared?.handleLauncherBackgroundClick()
                         }
                 }
                 .ignoresSafeArea()
@@ -948,22 +996,19 @@ struct LaunchpadView: View {
                         .frame(width: sidePad)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if appStore.openFolder == nil && !appStore.isFolderNameEditing && !appStore.isSetting {
-                                AppDelegate.shared?.hideWindow()
-                            }
+                            AppDelegate.shared?.handleLauncherBackgroundClick()
                         }
                     Spacer()
                     Rectangle().fill(Color.clear)
                         .frame(width: sidePad)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            if appStore.openFolder == nil && !appStore.isFolderNameEditing && !appStore.isSetting {
-                                AppDelegate.shared?.hideWindow()
-                            }
+                            AppDelegate.shared?.handleLauncherBackgroundClick()
                         }
                 }
                 .ignoresSafeArea()
             }
+            .allowsHitTesting(!isFolderOpen)
         }
     }
     
@@ -1099,7 +1144,7 @@ struct LaunchpadView: View {
                         startHandoffDragIfNeeded(geo: geo, columnWidth: columnWidth, appHeight: appHeight, iconSize: iconSize)
                     }
                 }
-                .onChange(of: geo.size) {
+                .onChange(of: geo.frame(in: .global)) {
                     DispatchQueue.main.async {
                         captureGridGeometry(geo, columnWidth: columnWidth, appHeight: appHeight, iconSize: iconSize)
                     }
@@ -1220,7 +1265,7 @@ struct LaunchpadView: View {
                     captureGridGeometry(geo, columnWidth: columnWidth, appHeight: appHeight, iconSize: iconSize)
                 }
             }
-            .onChange(of: geo.size) {
+            .onChange(of: geo.frame(in: .global)) {
                 DispatchQueue.main.async {
                     captureGridGeometry(geo, columnWidth: columnWidth, appHeight: appHeight, iconSize: iconSize)
                 }
@@ -2328,12 +2373,12 @@ extension LaunchpadView {
                              columnWidth: columnWidth,
                              appHeight: appHeight) {
             guard currentItems.indices.contains(idx) else {
-                AppDelegate.shared?.hideWindow()
+                AppDelegate.shared?.handleLauncherBackgroundClick()
                 return
             }
 
             if case .empty = currentItems[idx] {
-                AppDelegate.shared?.hideWindow()
+                AppDelegate.shared?.handleLauncherBackgroundClick()
                 return
             }
 
@@ -2344,10 +2389,10 @@ extension LaunchpadView {
                                                       iconSize: iconSize)
 
             if !interactiveRect.contains(point) {
-                AppDelegate.shared?.hideWindow()
+                AppDelegate.shared?.handleLauncherBackgroundClick()
             }
         } else {
-            AppDelegate.shared?.hideWindow()
+            AppDelegate.shared?.handleLauncherBackgroundClick()
         }
     }
 }
@@ -2373,6 +2418,7 @@ extension LaunchpadView {
             windowObserver = nil
         }
         windowObserver = NotificationCenter.default.addObserver(forName: .launchpadWindowShown, object: nil, queue: .main) { _ in
+            launcherScreen = AppDelegate.shared?.launchpadWindow?.screen
             isWindowVisible = true
             refreshBackgroundImage(reason: .windowShown)
             isKeyboardNavigationActive = false
@@ -3314,11 +3360,13 @@ struct GridConfig {
     init(isFullscreen: Bool = false,
          columns: Int = 7,
          rows: Int = 5,
+         extraPageSpacing: CGFloat = 0,
          columnSpacing: CGFloat = 20,
          rowSpacing: CGFloat = 14) {
         self.isFullscreen = isFullscreen
         self.columnCount = max(1, columns)
         self.rowCount = max(1, rows)
+        self.pageSpacing = 80 + extraPageSpacing
         self.columnSpacingValue = max(0, columnSpacing)
         self.rowSpacingValue = max(0, rowSpacing)
     }
@@ -3330,7 +3378,7 @@ struct GridConfig {
     var rowSpacing: CGFloat { rowSpacingValue }
 
     let maxBounce: CGFloat = 80
-    let pageSpacing: CGFloat = 80
+    let pageSpacing: CGFloat
 
     struct PageNavigation {
         let edgeFlipMargin: CGFloat = 15

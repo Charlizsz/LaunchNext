@@ -405,7 +405,9 @@ final class AppStore: ObservableObject {
     static let windowOpenAnimationKey = "windowOpenAnimationEnabled"
     static let windowShadowEnabledKey = "windowShadowEnabled"
     static let compactWindowMaxWidthKey = "compactWindowMaxWidth"
+    static let compactWindowWidthDeltaKey = "compactWindowWidthDelta"
     static let compactWindowMaxHeightKey = "compactWindowMaxHeight"
+    static let compactWindowHeightDeltaKey = "compactWindowHeightDelta"
     static let windowAnimationDurationKey = "windowAnimationDuration"
     static let developmentEnableCLICodeKey = "developmentEnableCLICode"
     static let showQuarantineRemovalActionKey = "showQuarantineRemovalAction"
@@ -434,6 +436,13 @@ final class AppStore: ObservableObject {
     private static let cliPathSnippetHeader = "# >>> LaunchNext CLI >>>"
     private static let cliPathSnippetFooter = "# <<< LaunchNext CLI <<<"
     static let backgroundStyleKey = "launchpadBackgroundStyle"
+    static let glassIntensityKey = "launchpadGlassIntensity"
+    static let defaultGlassIntensity = 0.5
+
+    private static func loadGlassIntensity() -> Double {
+        let value = UserDefaults.standard.object(forKey: glassIntensityKey) as? Double ?? defaultGlassIntensity
+        return value.isFinite ? min(1, max(0, value)) : defaultGlassIntensity
+    }
     static let backgroundImageEnabledKey = "launchpadBackgroundImageEnabled"
     static let backgroundImageSourceKey = "launchpadBackgroundImageSource"
     static let customBackgroundImagePathKey = "launchpadCustomBackgroundImagePath"
@@ -744,6 +753,13 @@ final class AppStore: ObservableObject {
         persistHiddenApps(updated)
     }
 
+    @Published var glassIntensity = AppStore.loadGlassIntensity() {
+        didSet {
+            guard oldValue != glassIntensity else { return }
+            UserDefaults.standard.set(glassIntensity, forKey: Self.glassIntensityKey)
+        }
+    }
+
     @Published var launchpadBackgroundStyle: BackgroundStyle = AppStore.loadBackgroundStyle() {
         didSet {
             guard launchpadBackgroundStyle != oldValue else { return }
@@ -849,6 +865,7 @@ final class AppStore: ObservableObject {
         [
             Self.sidebarIconPresetKey: sidebarIconPreset.rawValue,
             Self.backgroundStyleKey: launchpadBackgroundStyle.rawValue,
+            Self.glassIntensityKey: glassIntensity,
             Self.backgroundImageEnabledKey: backgroundImageEnabled,
             Self.backgroundImageSourceKey: backgroundImageSource.rawValue,
             Self.customBackgroundImagePathKey: customBackgroundImagePath,
@@ -862,7 +879,9 @@ final class AppStore: ObservableObject {
             Self.windowOpenAnimationKey: enableWindowOpenAnimation,
             Self.windowShadowEnabledKey: windowShadowEnabled,
             Self.compactWindowMaxWidthKey: compactWindowMaxWidth,
+            Self.compactWindowWidthDeltaKey: compactWindowWidthDelta,
             Self.compactWindowMaxHeightKey: compactWindowMaxHeight,
+            Self.compactWindowHeightDeltaKey: compactWindowHeightDelta,
             Self.windowAnimationDurationKey: windowAnimationDuration,
             "useLocalizedThirdPartyTitles": useLocalizedThirdPartyTitles,
             "enableDropPrediction": enableDropPrediction,
@@ -935,6 +954,7 @@ final class AppStore: ObservableObject {
         defaults.set(SidebarIconPreset.large.rawValue, forKey: Self.sidebarIconPresetKey)
         defaults.set(AppearancePreference.system.rawValue, forKey: "appearancePreference")
         defaults.set(BackgroundStyle.glass.rawValue, forKey: Self.backgroundStyleKey)
+        defaults.set(Self.defaultGlassIntensity, forKey: Self.glassIntensityKey)
         defaults.set(false, forKey: Self.backgroundImageEnabledKey)
         defaults.set(BackgroundImageSource.desktopPreview.rawValue, forKey: Self.backgroundImageSourceKey)
         defaults.set("", forKey: Self.customBackgroundImagePathKey)
@@ -973,7 +993,9 @@ final class AppStore: ObservableObject {
         defaults.set(true, forKey: Self.windowOpenAnimationKey)
         defaults.set(false, forKey: Self.windowShadowEnabledKey)
         defaults.set(0, forKey: Self.compactWindowMaxWidthKey)
+        defaults.set(0, forKey: Self.compactWindowWidthDeltaKey)
         defaults.set(0, forKey: Self.compactWindowMaxHeightKey)
+        defaults.set(0, forKey: Self.compactWindowHeightDeltaKey)
         defaults.set(Self.defaultWindowAnimationDuration, forKey: Self.windowAnimationDurationKey)
         defaults.set(true, forKey: "useLocalizedThirdPartyTitles")
         defaults.set(Self.defaultPageIndicatorOffset, forKey: "pageIndicatorOffset")
@@ -1008,6 +1030,7 @@ final class AppStore: ObservableObject {
         }
 
         launchpadBackgroundStyle = Self.loadBackgroundStyle()
+        glassIntensity = Self.loadGlassIntensity()
         backgroundImageEnabled = defaults.object(forKey: Self.backgroundImageEnabledKey) as? Bool ?? false
         if let raw = defaults.string(forKey: Self.backgroundImageSourceKey),
            let source = BackgroundImageSource(rawValue: raw) {
@@ -1054,7 +1077,9 @@ final class AppStore: ObservableObject {
         enableWindowOpenAnimation = defaults.object(forKey: Self.windowOpenAnimationKey) as? Bool ?? true
         windowShadowEnabled = defaults.object(forKey: Self.windowShadowEnabledKey) as? Bool ?? false
         compactWindowMaxWidth = CompactWindowLayout.normalizedMaximumWidth(defaults.integer(forKey: Self.compactWindowMaxWidthKey))
+        compactWindowWidthDelta = defaults.integer(forKey: Self.compactWindowWidthDeltaKey)
         compactWindowMaxHeight = CompactWindowLayout.normalizedMaximumHeight(defaults.integer(forKey: Self.compactWindowMaxHeightKey))
+        compactWindowHeightDelta = defaults.integer(forKey: Self.compactWindowHeightDeltaKey)
         windowAnimationDuration = Self.clampWindowAnimationDuration(
             defaults.object(forKey: Self.windowAnimationDurationKey) as? Double ?? Self.defaultWindowAnimationDuration
         )
@@ -1939,10 +1964,26 @@ final class AppStore: ObservableObject {
         }
     }
 
+    @Published var compactWindowWidthDelta = 0 {
+        didSet {
+            guard compactWindowWidthDelta != oldValue else { return }
+            UserDefaults.standard.set(compactWindowWidthDelta, forKey: Self.compactWindowWidthDeltaKey)
+            refreshCompactWindowSize()
+        }
+    }
+
+    @Published var compactWindowHeightDelta = 0 {
+        didSet {
+            guard compactWindowHeightDelta != oldValue else { return }
+            UserDefaults.standard.set(compactWindowHeightDelta, forKey: Self.compactWindowHeightDeltaKey)
+            refreshCompactWindowSize()
+        }
+    }
+
     private func refreshCompactWindowSize() {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.isFullscreenMode else { return }
-            AppDelegate.shared?.updateWindowMode(isFullscreen: false)
+            AppDelegate.shared?.refreshCompactFrame()
         }
     }
 
@@ -2710,6 +2751,13 @@ final class AppStore: ObservableObject {
                 placeholderPathsInUse.contains(standardizedFilePath(key))
             }
         }
+
+        // A scan or a restored layout can already contain an entire page of
+        // empty slots, even when this pass didn't replace any placeholders.
+        // Leave a pending drag destination in place until the drag ends.
+        if pendingNewPage == nil {
+            removeEmptyPages()
+        }
     }
 
     private func purgeMissingPlaceholders(forRemovedSources rawSources: [String]) {
@@ -2894,7 +2942,9 @@ final class AppStore: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         compactWindowMaxWidth = CompactWindowLayout.normalizedMaximumWidth(defaults.integer(forKey: Self.compactWindowMaxWidthKey))
+        compactWindowWidthDelta = defaults.integer(forKey: Self.compactWindowWidthDeltaKey)
         compactWindowMaxHeight = CompactWindowLayout.normalizedMaximumHeight(defaults.integer(forKey: Self.compactWindowMaxHeightKey))
+        compactWindowHeightDelta = defaults.integer(forKey: Self.compactWindowHeightDeltaKey)
         windowShadowEnabled = defaults.object(forKey: Self.windowShadowEnabledKey) as? Bool ?? false
         Self.migrateFolderLiquidGlassDefaultIfNeeded(from: defaults)
         folderLiquidGlassEnabled = Self.loadFolderLiquidGlassEnabled(from: defaults)
@@ -5115,6 +5165,7 @@ final class AppStore: ObservableObject {
             Self.sidebarIconPresetKey,
             "appearancePreference",
             Self.backgroundStyleKey,
+            Self.glassIntensityKey,
             Self.backgroundImageEnabledKey,
             Self.backgroundImageSourceKey,
             Self.customBackgroundImagePathKey,
@@ -5155,7 +5206,9 @@ final class AppStore: ObservableObject {
             Self.windowOpenAnimationKey,
             Self.windowShadowEnabledKey,
             Self.compactWindowMaxWidthKey,
+            Self.compactWindowWidthDeltaKey,
             Self.compactWindowMaxHeightKey,
+            Self.compactWindowHeightDeltaKey,
             Self.windowAnimationDurationKey,
             "useLocalizedThirdPartyTitles",
             "pageIndicatorOffset",

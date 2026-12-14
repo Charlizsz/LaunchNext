@@ -6,7 +6,7 @@
 
 This fork includes two-line app names, independent folder layout controls, a movable settings window, native folder scroll indicators, and folder interaction/animation fixes. See the [detailed change log (中文)](Documentation/FORK_CHANGES.zh-CN.md) and [local build guide](Documentation/LOCAL_BUILD.md).
 
-Current custom release: **2.4.2-C** (Apple Silicon, macOS 26+). Includes wider two-line labels, icon-size percentages, ChatGPT/Telegram selected icons, and updates from this fork. The Homebrew instructions below still refer to upstream.
+**[LaunchNext 2.5.0-C](https://github.com/Charlizsz/LaunchNext/releases/tag/v2.5.0-C)** for Apple Silicon and macOS 26+ adds independent window dimensions, a dedicated pagination area and adjustable Liquid Glass. It also fixes empty pages and click handling after closing a folder. The Homebrew instructions below still refer to upstream.
 
 ## 📥 Download
 

@@ -114,8 +114,7 @@ struct CAGridViewRepresentable: NSViewRepresentable {
         }
 
         view.onEmptyAreaClicked = {
-            // 点击空白区域关闭窗口
-            AppDelegate.shared?.hideWindow()
+            AppDelegate.shared?.handleLauncherBackgroundClick()
         }
 
         view.onContextMenuAction = { route in

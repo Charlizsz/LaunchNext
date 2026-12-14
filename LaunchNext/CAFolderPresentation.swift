@@ -232,7 +232,6 @@ final class CAFolderPresentationHost: NSView {
     private var motion: FolderPresentationMotion?
     private var onRequestReopen: ((String) -> Bool)?
     private var onRequestClose: (() -> Void)?
-    private weak var forwardedMouseTarget: NSView?
     private var fullscreen = true
     private var widthFactor: CGFloat = 0.7
     private var heightFactor: CGFloat = 0.7
@@ -256,43 +255,45 @@ final class CAFolderPresentationHost: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
-        forwardedMouseTarget = nil
-        if phase == .closing, let id = folderID, let grid = controller?.grid,
-           let (item, _) = grid.itemAt(grid.convert(event.locationInWindow, from: nil)),
-           item.id == "folder_\(id)", onRequestReopen?(id) == true {
-            reverseClosing()
-            startOpeningIfReady(allowUnreadyIcons: true)
-            return
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let previous = window as? BorderlessWindow, previous.folderHost === self {
+            previous.folderHost = nil
         }
-        if phase == .closing || phase == .closed {
-            // AppKit may send a subsequent multi-click to the previous receiver
-            // even after hitTest starts returning the background grid.
-            // A new gesture must not be swallowed by the outgoing presentation.
-            // Finish the transform before hit testing the destination control.
-            let content = window?.contentView
-            dismissImmediately()
-            if let content, let target = content.hitTest(content.convert(event.locationInWindow, from: nil)),
-               target !== self, !target.isDescendant(of: self) {
-                forwardedMouseTarget = target
-                target.mouseDown(with: event)
-            }
-            return
-        }
+        super.viewWillMove(toWindow: newWindow)
+        (newWindow as? BorderlessWindow)?.folderHost = self
+    }
+
+    var isPresentingFolder: Bool { phase != .closed }
+
+    func consumeBackdropPress(_ event: NSEvent) -> Bool {
+        guard phase != .closed, let window, event.window === window else { return false }
         let point = convert(event.locationInWindow, from: nil)
-        if phase == .preparing || !presentedGlassFrame.contains(point) {
-            onRequestClose?()
+        // The full window owns the backdrop, including space beyond the host.
+        guard window.contentLayoutRect.contains(event.locationInWindow) else { return false }
+
+        if phase == .closing {
+            // A deliberate second press on the source can reverse the close,
+            // but other clicks must not launch an app or hide the launcher.
+            if let id = folderID, source?.plateRectInWindow.contains(event.locationInWindow) == true,
+               onRequestReopen?(id) == true {
+                reverseClosing()
+                startOpeningIfReady(allowUnreadyIcons: true)
+            }
+            return true
         }
+
+        let frame = phase == .open ? panelRect : presentedGlassFrame
+        if phase != .preparing && NSBezierPath(roundedRect: frame, xRadius: 30, yRadius: 30).contains(point) {
+            return false
+        }
+        onRequestClose?()
+        return true
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        forwardedMouseTarget?.mouseDragged(with: event)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let target = forwardedMouseTarget
-        forwardedMouseTarget = nil
-        target?.mouseUp(with: event)
+    override func mouseDown(with event: NSEvent) {
+        // A multi-click can still be delivered to the previous AppKit receiver.
+        // Never re-dispatch a stale event to a newly exposed control.
+        _ = consumeBackdropPress(event)
     }
 
     override func layout() {
@@ -385,6 +386,9 @@ final class CAFolderPresentationHost: NSView {
             let glass = NSGlassEffectView(frame: container.bounds)
             glass.style = .regular
             glass.cornerRadius = 30
+            let edge = GlassEdgeContentView(frame: glass.bounds)
+            edge.layer?.cornerRadius = glass.cornerRadius
+            glass.contentView = edge
             self.glass = glass
             container.addSubview(glass)
             let hosting = NSHostingView(rootView: root)

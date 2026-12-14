@@ -29,7 +29,7 @@ struct LaunchpadPageIndicator: View {
                         .fill((dotStyle.map { $0.usesWhiteText ? Color.white : Color.black } ?? .primary)
                             .opacity(currentPage == index ? 1 : (showsHover ? 0.75 : 0.55)))
                         .frame(width: 8, height: 8)
-                        .frame(width: 16, height: 28)
+                        .frame(width: 16, height: CompactWindowLayout.indicatorHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -59,7 +59,7 @@ struct LaunchpadPageIndicator: View {
         .allowsHitTesting(isActive)
         // Reserve the full hit area even at zero indicator padding. Hovering
         // changes only the material, never the grid layout or button geometry.
-        .frame(height: 28)
+        .frame(height: CompactWindowLayout.indicatorHeight)
     }
 
     @ViewBuilder

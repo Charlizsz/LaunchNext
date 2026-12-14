@@ -72,4 +72,50 @@ final class CompactWindowLayoutTests: XCTestCase {
         let frame = CompactWindowLayout.frame(in: screen, minimum: minimum, maximumWidth: 800, maximumHeight: 600)
         XCTAssertEqual(frame.size, screen.size)
     }
+
+    func testPaginationOnlyExtendsBottomAndRestoresSinglePage() {
+        let screen = CGRect(x: -2560, y: 32, width: 2560, height: 1440)
+        let base = CompactWindowLayout.frame(in: screen, minimum: minimum, maximumHeight: 660)
+        let small = CompactWindowLayout.withIndicator(base, in: screen, spacing: 16)
+        let large = CompactWindowLayout.withIndicator(base, in: screen, spacing: 28)
+        XCTAssertEqual(small.maxY, base.maxY)
+        XCTAssertEqual(large.maxY, base.maxY)
+        XCTAssertEqual(large.minX, base.minX)
+        XCTAssertEqual(large.width, base.width)
+        XCTAssertEqual(large.height - small.height, 24)
+        XCTAssertEqual(CompactWindowLayout.withIndicator(base, in: screen, spacing: nil), base)
+    }
+
+    func testFooterUsesSpaceAboveOnlyWhenNecessary() {
+        let screen = CGRect(x: 0, y: 24, width: 1280, height: 700)
+        let base = CompactWindowLayout.frame(in: screen, minimum: minimum)
+        let expanded = CompactWindowLayout.withIndicator(base, in: screen, spacing: 80)
+        XCTAssertEqual(expanded.minY, screen.minY)
+        XCTAssertEqual(expanded.height, screen.height)
+        XCTAssertEqual(expanded.width, base.width)
+        XCTAssertTrue(screen.contains(expanded))
+    }
+
+    func testIndependentMarginsPreserveGridAndPaginationAnchor() {
+        let screen = CGRect(x: -2560, y: 32, width: 2560, height: 1440)
+        let base = CompactWindowLayout.frame(in: screen, minimum: minimum)
+        let wide = CompactWindowLayout.adjusted(base, in: screen, widthDelta: 100, heightDelta: 0)
+        XCTAssertEqual(wide.insetBy(dx: 50, dy: 0), base)
+        let short = CompactWindowLayout.adjusted(base, in: screen, widthDelta: 0, heightDelta: -32)
+        XCTAssertEqual(short.insetBy(dx: 0, dy: -16), base)
+        let multi = CompactWindowLayout.withIndicator(short, in: screen, spacing: 16)
+        XCTAssertEqual(multi.maxY, short.maxY)
+        XCTAssertEqual(multi.width, short.width)
+        XCTAssertEqual(multi.height, short.height + 60)
+        XCTAssertEqual(CompactWindowLayout.adjusted(base, in: screen, widthDelta: 0, heightDelta: 0), base)
+    }
+
+    func testMarginsStayWithinScreenAndLeaveRoomForLabels() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let base = CompactWindowLayout.frame(in: screen, minimum: minimum)
+        let wide = CompactWindowLayout.adjusted(base, in: screen, widthDelta: 3000, heightDelta: -3000)
+        XCTAssertEqual(wide.width, screen.width)
+        XCTAssertTrue(wide.height > base.height - 4 * CompactWindowLayout.edgeInset)
+        XCTAssertEqual(wide.midY, base.midY)
+    }
 }
