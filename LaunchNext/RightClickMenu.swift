@@ -198,7 +198,7 @@ extension CAGridView {
     private func contextMenu(for event: NSEvent) -> NSMenu? {
         guard !isDraggingItem, !isPageDragging else { return nil }
         let location = convert(event.locationInWindow, from: nil)
-        guard let (item, _) = itemAt(location) else { return nil }
+        guard let (item, _) = interactiveItem(at: location) else { return nil }
 
         let target: AppContextMenuTarget
         let runtimeTarget: AppContextMenuRuntimeTarget

@@ -159,6 +159,7 @@ final class CAFolderGridView: NSView {
     private var revealLayoutSize: CGSize = .zero
     private var selectedIndex: Int?
     private var highlightsSelection = true
+    private let iconHitTest = IconHitTest()
     private var hoveredIndex: Int?
     private var pressedIndex: Int?
     private var dragStartPoint: CGPoint = .zero
@@ -792,6 +793,7 @@ final class CAFolderGridView: NSView {
             return
         }
         if layoutMode == .paged && pageCount <= 1 { return }
+        updateHoverIndex(nil)
         flashScrollIndicator()
         if layoutMode == .paged {
             handlePagedScroll(event)
@@ -1184,7 +1186,10 @@ final class CAFolderGridView: NSView {
             let outline = NSBezierPath(roundedRect: surface.bounds, xRadius: 30, yRadius: 30)
             guard outline.contains(surfacePoint) else { return nil }
         }
+        // Vertical scrolling is already part of each cell's position.
+        let position = CGPoint(x: point.x - horizontalOffset, y: point.y)
         for (index, frame) in itemFrames.enumerated() where frame.contains(point) {
+            guard let cell = appLayers[safe: index], iconHitTest.contains(position, in: cell) else { continue }
             return index
         }
         return nil

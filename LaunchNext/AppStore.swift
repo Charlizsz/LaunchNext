@@ -4793,60 +4793,48 @@ final class AppStore: ObservableObject {
     }
     
     func removeAppFromFolder(_ app: AppInfo, folder: FolderInfo) {
-        guard let folderIndex = folders.firstIndex(of: folder) else { return }
-        
-        
-        // 创建新的FolderInfo实例，确保SwiftUI能够检测到变化
+        // 拖出回调可能持有旧快照，按当前成员和槽位处理，避免重复移出。
+        guard let folderIndex = folders.firstIndex(of: folder),
+              let slot = items.firstIndex(of: .folder(folder)),
+              folders[folderIndex].apps.contains(app) else { return }
+
         var updatedFolder = folders[folderIndex]
         updatedFolder.apps.removeAll { $0 == app }
-        updatedFolder = folderWithValidQuickLaunchPins(updatedFolder)
-        
-        
-        // 如果文件夹空了，删除文件夹
-        if updatedFolder.apps.isEmpty {
-            folders.remove(at: folderIndex)
-        } else {
-            // 更新文件夹
-            folders[folderIndex] = updatedFolder
-        }
-        
-        // 同步更新 items 中的该文件夹条目，避免界面继续引用旧的文件夹内容
-        var emptiedSlots: [Int] = []
-        for idx in items.indices {
-            if case .folder(let f) = items[idx], f.id == folder.id {
-                if updatedFolder.apps.isEmpty {
-                    // 文件夹已空并被删除，则将该位置标记为空槽，等待后续补位
-                    items[idx] = .empty(UUID().uuidString)
-                    emptiedSlots.append(idx)
-                } else {
-                    items[idx] = .folder(updatedFolder)
-                }
-            }
-        }
-        
-        // 将应用重新添加到应用列表（若已存在则更新，避免重复）
-        if let existingIndex = apps.firstIndex(where: { $0.url == app.url }) {
-            apps[existingIndex] = app
-        } else {
-            apps.append(app)
-        }
-        apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        var restored = [app]
+        var newItems = items
 
-        // 优先使用记录的空槽，其次寻找其它空槽，最后追加新槽
-        var targetSlot: Int? = nil
-        if let firstEmptied = emptiedSlots.first, firstEmptied < items.count {
-            targetSlot = firstEmptied
+        if updatedFolder.apps.count < 2 {
+            // 最后一个成员直接继承文件夹的位置。旧的单应用文件夹则由拖出的应用占位。
+            folders.remove(at: folderIndex)
+            if openFolder?.id == folder.id { openFolder = nil }
+            if let remaining = updatedFolder.apps.first {
+                newItems[slot] = .app(remaining)
+                restored.append(remaining)
+            } else {
+                newItems[slot] = .app(app)
+            }
         } else {
-            targetSlot = items.firstIndex {
+            updatedFolder = folderWithValidQuickLaunchPins(updatedFolder)
+            folders[folderIndex] = updatedFolder
+            newItems[slot] = .folder(updatedFolder)
+        }
+
+        // 拖出的应用需要一个顶层槽位，后续由拖放逻辑决定最终落点。
+        if !newItems.contains(.app(app)) {
+            if let empty = newItems.firstIndex(where: {
                 if case .empty = $0 { return true }
                 return false
+            }) {
+                newItems[empty] = .app(app)
+            } else {
+                newItems.append(.app(app))
             }
         }
-        if let slot = targetSlot {
-            items[slot] = .app(app)
-        } else {
-            items.append(.app(app))
-        }
+
+        apps.removeAll { restored.contains($0) }
+        apps.append(contentsOf: restored)
+        apps.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        items = newItems
 
         // 立即触发文件夹更新，通知所有相关视图刷新图标和名称
         triggerFolderUpdate()

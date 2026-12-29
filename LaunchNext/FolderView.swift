@@ -438,6 +438,8 @@ extension FolderView {
             }
         )
         .frame(height: appHeight)
+        .contentShape(IconInteractionShape(iconSize: iconSize, showLabel: appStore.showLabels,
+                                           fontSize: CGFloat(appStore.iconLabelFontSize)))
         // 移除 matchedGeometryEffect 以降低滚动开销
 
         let isDraggingThisTile = (draggingApp == app)

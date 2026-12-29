@@ -175,7 +175,7 @@ struct LaunchpadView: View {
     @State private var currentColumnWidth: CGFloat = 0
     @State private var currentAppHeight: CGFloat = 0
     @State private var currentIconSize: CGFloat = 0
-    @State private var headerTotalHeight: CGFloat = 0
+    @State private var toolbarHeight: CGFloat = 32
     
     // 性能优化：使用静态缓存避免状态修改问题
     private static var geometryCache: [String: CGPoint] = [:]
@@ -596,13 +596,6 @@ struct LaunchpadView: View {
         }
         .ignoresSafeArea()
         .overlay(launchpadInteractionOverlay)
-        // A transparent borderless window can pass blank pixels through to
-        // another app before sendEvent runs. Back the entire rounded surface.
-        .background {
-            RoundedRectangle(cornerRadius: config.isFullscreen ? 0 : 30, style: .continuous)
-                .fill(Color.black.opacity(0.01))
-                .allowsHitTesting(false)
-        }
     }
 
     private var launchpadStyledContent: some View {
@@ -618,10 +611,11 @@ struct LaunchpadView: View {
             let height = config.isFullscreen ? outer.size.height : baseHeight
             // Keep the grid at its single-page height even during the AppKit resize.
             GeometryReader { geo in
-                launchpadMainContent(in: geo)
+                launchpadMainContent(in: geo, verticalMargin: margins.height)
             }
             .padding(.horizontal, inset + margins.width)
-            .padding(.vertical, inset + margins.height)
+            .padding(.top, config.isFullscreen ? inset : 0)
+            .padding(.bottom, inset + margins.height)
             .frame(height: height, alignment: .top)
 
             if visible {
@@ -629,8 +623,8 @@ struct LaunchpadView: View {
                 // Fullscreen already reserves a lower margin and cannot grow.
                 let footer = config.isFullscreen
                     ? min(inset + 2 * (height - 2 * inset) * config.bottomPadding,
-                          2 * inset + CompactWindowLayout.indicatorHeight + 2 * spacing)
-                    : max(0, outer.size.height - height + 2 * inset + margins.height)
+                          CompactWindowLayout.indicatorFooter(spacing: spacing))
+                    : max(0, outer.size.height - height + CompactWindowLayout.gridBottomInset(margin: margins.height))
                 LaunchpadPageIndicator(pageCount: count,
                                       currentPage: appStore.currentPage,
                                       isActive: !isFolderOpen && isWindowVisible,
@@ -716,14 +710,25 @@ struct LaunchpadView: View {
         AppDelegate.shared?.handleLauncherBackgroundClick()
     }
 
-    private func launchpadMainContent(in geo: GeometryProxy) -> some View {
-        let headerEdgePadding = CompactWindowLayout.edgeInset
-        let searchGridSpacing = headerEdgePadding * 2
-        let singlePageBottomPadding: CGFloat = !config.isFullscreen && !appStore.shouldShowOnboarding ? headerEdgePadding : 0
+    private func compactToolbarInsets(in size: CGSize, margin: CGFloat, bottom: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let gridHeight = size.height - toolbarHeight - 4 * CompactWindowLayout.edgeInset - margin - bottom
+        let metrics = gridMetrics(for: CGSize(width: size.width, height: gridHeight))
+        let spacing = appStore.useCAGridRenderer ? IconLabelLayout.layerSpacing : IconLabelLayout.swiftUISpacing
+        let labelSpace = appStore.showLabels ? IconLabelLayout.height(fontSize: CGFloat(appStore.iconLabelFontSize)) + spacing : 0
+        return CompactWindowLayout.toolbarInsets(margin: margin, rowHeight: metrics.rowHeight,
+                                                iconSize: metrics.iconSize, labelSpace: labelSpace)
+    }
+
+    private func launchpadMainContent(in geo: GeometryProxy, verticalMargin: CGFloat) -> some View {
+        let inset = CompactWindowLayout.edgeInset
+        let singlePageBottomPadding: CGFloat = !config.isFullscreen && !appStore.shouldShowOnboarding ? inset : 0
+        let header = config.isFullscreen
+            ? (top: inset, bottom: 2 * inset)
+            : compactToolbarInsets(in: geo.size, margin: verticalMargin, bottom: singlePageBottomPadding)
         let actualTopPadding = config.isFullscreen ? geo.size.height * config.topPadding : 0
         let actualBottomPadding = config.isFullscreen ? geo.size.height * config.bottomPadding : 0
         let actualHorizontalPadding = config.isFullscreen ? geo.size.width * config.horizontalPadding : 0
-        return VStack {
+        return VStack(spacing: config.isFullscreen ? nil : 0) {
             // 在顶部添加动态padding（全屏模式）
             if config.isFullscreen {
                 Spacer()
@@ -788,40 +793,21 @@ struct LaunchpadView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.top, headerEdgePadding)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if !config.isFullscreen && height > 0 { toolbarHeight = height }
+            }
+            .padding(.top, header.top)
             .padding(.horizontal)
-            .background(
-                ZStack {
-                    // Search and toolbar controls remain above this catcher, so
-                    // only otherwise-empty header space closes LaunchNext.
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            handleHeaderBackgroundTap()
-                        }
-
-                    GeometryReader { proxy in
-                        // Track the total header height, including dynamic top padding and extra spacing.
-                        Color.clear.onAppear {
-                            let extra = searchGridSpacing + 8
-                            let total = (config.isFullscreen ? geo.size.height * config.topPadding : 0) + proxy.size.height + extra
-                            DispatchQueue.main.async { headerTotalHeight = total }
-                        }
-                        .onChange(of: proxy.size) { _, _ in
-                            let extra = searchGridSpacing + 8
-                            let total = (config.isFullscreen ? geo.size.height * config.topPadding : 0) + proxy.size.height + extra
-                            DispatchQueue.main.async { headerTotalHeight = total }
-                        }
-                        .allowsHitTesting(false)
-                    }
-                }
-            )
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { handleHeaderBackgroundTap() }
+            }
             .opacity(isFolderOpen ? 0.1 : 1)
             .allowsHitTesting(!isFolderOpen)
 
-            // Match the window edge breathing room below the search bar.
             Spacer()
-                .frame(height: searchGridSpacing)
+                .frame(height: header.bottom)
 
             GeometryReader { gridGeo in
                 gridRegion(in: gridGeo,
@@ -968,7 +954,6 @@ struct LaunchpadView: View {
             GeometryReader { proxy in
                 let w = proxy.size.width
                 let h = proxy.size.height
-                let topSafe = max(0, headerTotalHeight)
                 let margins = windowMargins
                 let bottomPad: CGFloat = pages.count > 1 ? min(16, max(0, 16 + margins.height / 2))
                     : (config.isFullscreen ? max(h * config.bottomPadding, 24) : 24 + margins.height)
@@ -976,9 +961,6 @@ struct LaunchpadView: View {
 
                 // Header area: pass through.
                 VStack(spacing: 0) {
-                    Rectangle().fill(Color.clear)
-                        .frame(height: topSafe)
-                        .allowsHitTesting(false)
                     Spacer()
                     // 底部边距：点击关闭
                     Rectangle().fill(Color.clear)
@@ -1022,27 +1004,21 @@ struct LaunchpadView: View {
         }
     }
     
+    private func gridMetrics(for size: CGSize) -> (rowHeight: CGFloat, columnWidth: CGFloat, iconSize: CGFloat) {
+        let layout = config
+        let height = (size.height - layout.rowSpacing * CGFloat(layout.rows - 1)) / CGFloat(layout.rows)
+        let width = (size.width - layout.columnSpacing * CGFloat(layout.columns - 1)) / CGFloat(layout.columns)
+        let row = max(56, height)
+        let column = max(40, width)
+        let icon = min(column, row) * CGFloat(min(max(appStore.iconScale, 0.6), 1.15))
+        return (row, column, icon)
+    }
+
     private func gridRegion(in geo: GeometryProxy,
                             actualTopPadding: CGFloat,
                             actualBottomPadding: CGFloat) -> AnyView {
-        let appCountPerRow = config.columns
-        let maxRowsPerPage = Int(ceil(Double(config.itemsPerPage) / Double(appCountPerRow)))
-        let availableWidth = geo.size.width
-        let availableHeight = geo.size.height - (actualTopPadding + actualBottomPadding)
-
-        let appHeight: CGFloat = {
-            let totalRowSpacing = config.rowSpacing * CGFloat(maxRowsPerPage - 1)
-            let height = (availableHeight - totalRowSpacing) / CGFloat(maxRowsPerPage)
-            return max(56, height)
-        }()
-
-        let columnWidth: CGFloat = {
-            let totalColumnSpacing = config.columnSpacing * CGFloat(appCountPerRow - 1)
-            let width = (availableWidth - totalColumnSpacing) / CGFloat(appCountPerRow)
-            return max(40, width)
-        }()
-
-        let iconSize: CGFloat = min(columnWidth, appHeight) * CGFloat(min(max(appStore.iconScale, 0.6), 1.15))
+        let available = CGSize(width: geo.size.width, height: geo.size.height - actualTopPadding - actualBottomPadding)
+        let (appHeight, columnWidth, iconSize) = gridMetrics(for: available)
         let effectivePageWidth = geo.size.width + config.pageSpacing
 
         if appStore.shouldShowOnboarding {
@@ -2312,50 +2288,19 @@ extension LaunchpadView {
                                           columnWidth: CGFloat,
                                           appHeight: CGFloat,
                                           iconSize: CGFloat) -> Bool {
-        guard let index = indexAt(point: point,
-                                  in: geoSize,
-                                  pageIndex: appStore.currentPage,
-                                  columnWidth: columnWidth,
-                                  appHeight: appHeight) else { return false }
-
-        guard currentItems.indices.contains(index) else { return false }
+        let top = config.isFullscreen ? geoSize.height * config.topPadding : 0
+        let local = CGPoint(x: point.x, y: point.y - top)
+        guard let index = indexAt(point: local, in: geoSize, pageIndex: appStore.currentPage,
+                                  columnWidth: columnWidth, appHeight: appHeight),
+              currentItems.indices.contains(index) else { return false }
         if case .empty = currentItems[index] { return false }
 
-        let rect = itemInteractiveRect(for: index,
-                                       geoSize: geoSize,
-                                       columnWidth: columnWidth,
-                                       appHeight: appHeight,
-                                       iconSize: iconSize)
-
-        let horizontalPadding: CGFloat = 8
-        let verticalPadding: CGFloat = 8
-        let hasLabel = appStore.showLabels
-        let iconLabelSpacing: CGFloat = hasLabel ? IconLabelLayout.swiftUISpacing : 0
-
-        let iconRect = CGRect(
-            x: rect.midX - iconSize / 2 + 16,
-            y: rect.minY + verticalPadding + 16,
-            width: iconSize - 32,
-            height: iconSize - 32
-        ).standardized
-
-        var labelRect = CGRect.null
-        if hasLabel {
-            let labelTop = iconRect.maxY + iconLabelSpacing
-            let labelBottom = rect.maxY - verticalPadding
-            let labelHeight = max(0, labelBottom - labelTop)
-            labelRect = CGRect(
-                x: rect.minX + horizontalPadding + 12,
-                y: labelTop,
-                width: rect.width - horizontalPadding * 2 - 24,
-                height: labelHeight
-            ).standardized
-        }
-
-        let isIconHit = iconRect.contains(point)
-        let isLabelHit = labelRect.contains(point)
-        // print("[Launchpad] hit-test at \(point) -> iconRect=\(iconRect), labelRect=\(labelRect), iconHit=\(isIconHit), labelHit=\(isLabelHit)")
-        return isIconHit || isLabelHit
+        let origin = cellOrigin(for: index, in: geoSize, pageIndex: appStore.currentPage,
+                                columnWidth: columnWidth, appHeight: appHeight)
+        let cell = CGRect(origin: origin, size: CGSize(width: columnWidth, height: appHeight))
+        let shape = IconInteractionShape(iconSize: iconSize, showLabel: appStore.showLabels,
+                                         fontSize: CGFloat(appStore.iconLabelFontSize))
+        return shape.path(in: cell).contains(local)
     }
 }
 
@@ -2367,31 +2312,8 @@ extension LaunchpadView {
                                                appHeight: CGFloat,
                                                iconSize: CGFloat) {
         guard appStore.openFolder == nil, draggingItem == nil else { return }
-        if let idx = indexAt(point: point,
-                             in: geoSize,
-                             pageIndex: appStore.currentPage,
-                             columnWidth: columnWidth,
-                             appHeight: appHeight) {
-            guard currentItems.indices.contains(idx) else {
-                AppDelegate.shared?.handleLauncherBackgroundClick()
-                return
-            }
-
-            if case .empty = currentItems[idx] {
-                AppDelegate.shared?.handleLauncherBackgroundClick()
-                return
-            }
-
-            let interactiveRect = itemInteractiveRect(for: idx,
-                                                      geoSize: geoSize,
-                                                      columnWidth: columnWidth,
-                                                      appHeight: appHeight,
-                                                      iconSize: iconSize)
-
-            if !interactiveRect.contains(point) {
-                AppDelegate.shared?.handleLauncherBackgroundClick()
-            }
-        } else {
+        if !isPointOnInteractiveItem(point, geoSize: geoSize, columnWidth: columnWidth,
+                                     appHeight: appHeight, iconSize: iconSize) {
             AppDelegate.shared?.handleLauncherBackgroundClick()
         }
     }
@@ -2774,6 +2696,8 @@ extension LaunchpadView {
                     onTap: { if draggingItem == nil { handleItemTap(item) } }
                 )
                 .frame(height: appHeight)
+                .contentShape(IconInteractionShape(iconSize: iconSize, showLabel: appStore.showLabels,
+                                                   fontSize: CGFloat(appStore.iconLabelFontSize)))
                 // 保持稳定的视图身份，避免在文件夹更新后中断拖拽手势
                 .id(item.id)
             if appStore.searchText.isEmpty && !isFolderOpen && !appStore.isLayoutLocked {
@@ -2884,45 +2808,6 @@ extension LaunchpadView {
         let startIndexInCurrentItems = pages.prefix(pageIndex).reduce(0) { $0 + $1.count }
         let globalIndex = startIndexInCurrentItems + offsetInPage
         return currentItems.indices.contains(globalIndex) ? globalIndex : nil
-    }
-
-    private func itemInteractiveRect(for globalIndex: Int,
-                                      geoSize: CGSize,
-                                      columnWidth: CGFloat,
-                                      appHeight: CGFloat,
-                                      iconSize: CGFloat) -> CGRect {
-        let pageIndex = max(0, globalIndex / config.itemsPerPage)
-        let localIndex = globalIndex % config.itemsPerPage
-        let cellOrigin = GeometryUtils.cellOrigin(for: localIndex,
-                                                  containerSize: geoSize,
-                                                  pageIndex: pageIndex,
-                                                  columnWidth: columnWidth,
-                                                  appHeight: appHeight,
-                                                  columns: config.columns,
-                                                  columnSpacing: config.columnSpacing,
-                                                  rowSpacing: config.rowSpacing,
-                                                  pageSpacing: config.pageSpacing,
-                                                  currentPage: appStore.currentPage)
-        let cellRect = CGRect(x: cellOrigin.x,
-                              y: cellOrigin.y,
-                              width: columnWidth,
-                              height: appHeight)
-
-        // 与 LaunchpadItemButton 中的布局保持一致：按钮内容有 8pt 内边距，图标与标签使用共享垂直间距
-        let horizontalPadding: CGFloat = 8
-        let verticalPadding: CGFloat = 8
-        let labelWidth = IconLabelLayout.width(cellWidth: columnWidth, columnSpacing: config.columnSpacing)
-        let hasLabel = appStore.showLabels
-        let iconLabelSpacing: CGFloat = hasLabel ? IconLabelLayout.swiftUISpacing : 0
-        let contentWidth = min(columnWidth, max(iconSize, labelWidth) + horizontalPadding * 2)
-        let rawLabelHeight = max(0, appHeight - iconSize - verticalPadding * 2 - iconLabelSpacing)
-        let labelHeight = hasLabel ? rawLabelHeight : 0
-        let contentHeight = min(appHeight, iconSize + iconLabelSpacing + labelHeight + verticalPadding * 2)
-
-        let insetX = max(0, (columnWidth - contentWidth) / 2)
-        let insetY = max(0, (appHeight - contentHeight) / 2)
-
-        return cellRect.insetBy(dx: insetX, dy: insetY)
     }
 
     private func iconCenter(for globalIndex: Int,
@@ -3180,7 +3065,7 @@ struct ScrollEventCatcher: NSViewRepresentable {
             // Prefer primary phase; fallback to momentum
             let phase = event.phase != [] ? event.phase : event.momentumPhase
             let isMomentum = event.momentumPhase != []
-            let isPreciseOrTrackpad = event.hasPreciseScrollingDeltas || event.phase != [] || event.momentumPhase != []
+            let isPreciseOrTrackpad = !phase.isEmpty
             onScroll?(event.scrollingDeltaX,
                       event.scrollingDeltaY,
                       phase,
@@ -3193,9 +3078,10 @@ struct ScrollEventCatcher: NSViewRepresentable {
             if let monitor = eventMonitor { NSEvent.removeMonitor(monitor); eventMonitor = nil }
             // 全局监听当前窗口的滚动事件，不消费事件
             eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+                guard let window = self?.window, event.window === window else { return event }
                 let phase = event.phase != [] ? event.phase : event.momentumPhase
                 let isMomentum = event.momentumPhase != []
-                let isPreciseOrTrackpad = event.hasPreciseScrollingDeltas || event.phase != [] || event.momentumPhase != []
+                let isPreciseOrTrackpad = !phase.isEmpty
                 self?.onScroll?(event.scrollingDeltaX,
                                 event.scrollingDeltaY,
                                 phase,

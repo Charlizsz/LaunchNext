@@ -16,6 +16,24 @@ enum IconLabelLayout {
     }
 }
 
+// SwiftUI's fallback grid uses the same resting footprint for button and page gestures.
+struct IconInteractionShape: Shape {
+    let iconSize: CGFloat
+    let labelSpace: CGFloat
+
+    init(iconSize: CGFloat, showLabel: Bool, fontSize: CGFloat) {
+        self.iconSize = iconSize
+        labelSpace = showLabel ? IconLabelLayout.swiftUISpacing + IconLabelLayout.height(fontSize: fontSize) : 0
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let side = iconSize * 0.8
+        let plate = CGRect(x: rect.midX - side / 2, y: rect.midY - (labelSpace + side) / 2,
+                           width: side, height: side)
+        return Path(roundedRect: plate, cornerRadius: side * 0.25)
+    }
+}
+
 struct LaunchpadItemButton: View {
     let item: LaunchpadItem
     let iconSize: CGFloat
@@ -84,6 +102,7 @@ struct LaunchpadItemButton: View {
                 hoverMagnificationScale: hoverMagnificationScale
             )
         }
+        .contentShape(IconInteractionShape(iconSize: iconSize, showLabel: showLabel, fontSize: labelFontSize))
         .buttonStyle(PressFeedbackButtonStyle(
             enabled: activePressEffectEnabled,
             pressScale: activePressScale,
@@ -209,9 +228,11 @@ private struct LaunchpadItemButtonContent: View {
                     .truncationMode(.tail)
                     .frame(width: labelWidth, height: IconLabelLayout.height(fontSize: labelFontSize), alignment: .top)
                     .foregroundStyle(isMissingItem ? Color.secondary : Color.primary)
+                    .allowsHitTesting(false)
             }
         }
         .padding(8)
+        .contentShape(IconInteractionShape(iconSize: iconSize, showLabel: showLabel, fontSize: labelFontSize))
         .onHover { hovering in
             guard shouldAllowHover else {
                 if isHovered { isHovered = false }

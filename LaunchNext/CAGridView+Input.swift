@@ -43,18 +43,12 @@ extension CAGridView {
             clearHover()
             return
         }
-        guard !isDraggingItem && !isPageDragging && !isDragging else {
+        guard !isDraggingItem && !isPageDragging && !isDragging && !isScrollAnimating else {
             clearHover()
             return
         }
         let location = convert(event.locationInWindow, from: nil)
-        if let (item, _) = itemAt(location), case .empty = item {
-            updateHoverIndex(nil)
-        } else if let (_, index) = itemAt(location) {
-            updateHoverIndex(index)
-        } else {
-            updateHoverIndex(nil)
-        }
+        updateHoverIndex(interactiveItem(at: location)?.1)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -72,10 +66,8 @@ extension CAGridView {
             super.scrollWheel(with: event)
             return
         }
-        // 当本地 monitor 存在时，避免双重处理
-        if scrollEventMonitor != nil {
-            return
-        }
+        // The local monitor consumes handled events. Anything delivered here
+        // was not handled there (for example, after a window focus change).
         guard isScrollEnabled else { return }
         handleScrollWheel(with: event)
     }
@@ -86,64 +78,17 @@ extension CAGridView {
         // Prefer horizontal movement; vertical precise input can be flipped separately.
         let deltaX = event.scrollingDeltaX
         let deltaY = event.scrollingDeltaY
-        let isPrecise = event.hasPreciseScrollingDeltas
-        let verticalDelta = preciseVerticalDelta(from: deltaY, isPrecise: isPrecise)
+        // Smooth mice can report pixel deltas without a gesture lifecycle.
+        // Momentum belongs to the previous trackpad gesture, never a new tick.
+        guard event.momentumPhase.isEmpty, !isPageDragging else { return }
+        let phased = !event.phase.isEmpty
+        let verticalDelta = preciseVerticalDelta(from: deltaY, isPrecise: phased)
         let delta = abs(deltaX) > abs(deltaY) ? deltaX : verticalDelta
         let baseline = max(AppStore.defaultScrollSensitivity, 0.0001)
         let sensitivityScale = CGFloat(max(scrollSensitivity, 0.0001) / baseline)
         let scaledDelta = delta * sensitivityScale
 
-        if !isPrecise {
-            /*
-            // 旧版滚轮跟手 + 定时器 snap 逻辑（保留注释，便于后续对比）
-            wheelSnapTimer?.invalidate()
-
-            // 累积滚动量
-            wheelAccumulatedDelta += scaledDelta * 8  // 放大系数，让跟手效果更明显
-
-            // 计算临时偏移（带橡皮筋效果）
-            let pageStride = bounds.width + pageSpacing
-            let baseOffset = -CGFloat(currentPage) * pageStride
-            var newOffset = baseOffset + wheelAccumulatedDelta
-
-            // 橡皮筋效果：边界阻力
-            let minOffset = -CGFloat(pageCount - 1) * pageStride
-            let maxOffset: CGFloat = 0
-            if newOffset > maxOffset {
-                let overscroll = newOffset - maxOffset
-                newOffset = maxOffset + rubberBand(overscroll, limit: bounds.width * 0.15)
-            } else if newOffset < minOffset {
-                let overscroll = newOffset - minOffset
-                newOffset = minOffset + rubberBand(overscroll, limit: bounds.width * 0.15)
-            }
-
-            // 更新显示
-            scrollOffset = newOffset
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            pageContainerLayer.transform = CATransform3DMakeTranslation(scrollOffset, 0, 0)
-            syncFolderGlass(geometryChanged: false)
-            CATransaction.commit()
-
-            // 设置定时器，停止滚动后决定翻页或弹回
-            wheelSnapTimer = Timer.scheduledTimer(withTimeInterval: wheelSnapDelay, repeats: false) { [weak self] _ in
-                guard let self = self else { return }
-
-                let threshold = self.bounds.width * 0.15  // 15% 触发翻页
-                var targetPage = self.currentPage
-
-                if self.wheelAccumulatedDelta < -threshold {
-                    targetPage = self.currentPage + 1
-                } else if self.wheelAccumulatedDelta > threshold {
-                    targetPage = self.currentPage - 1
-                }
-
-                self.wheelAccumulatedDelta = 0
-                self.navigateToPage(targetPage, animated: true)
-            }
-            */
-
-            // Mouse wheel paging keeps its own reverse setting.
+        if !phased {
             handleWheelPaging(with: scaledDelta)
             return
         }
@@ -151,6 +96,7 @@ extension CAGridView {
         // 触控板滑动
         switch event.phase {
         case .began:
+            clearHover()
             isDragging = true
             isScrollAnimating = false
             dragStartOffset = scrollOffset
@@ -158,6 +104,12 @@ extension CAGridView {
             scrollVelocity = 0
 
         case .changed:
+            if !isDragging {
+                isDragging = true
+                isScrollAnimating = false
+                dragStartOffset = scrollOffset
+                accumulatedDelta = 0
+            }
             accumulatedDelta += scaledDelta
 
             // 计算新的偏移量
@@ -233,8 +185,9 @@ extension CAGridView {
 
         // Keep existing CA direction semantics by default; optional override flips wheel-only paging.
         let targetPage = effectiveDirection > 0 ? currentPage - 1 : currentPage + 1
-        wheelLastFlipAt = now
         wheelAccumulatedDelta = 0
+        guard (0..<pageCount).contains(targetPage) else { return }
+        wheelLastFlipAt = now
         navigateToPage(targetPage, animated: true)
     }
 
@@ -260,7 +213,7 @@ extension CAGridView {
         let location = convert(event.locationInWindow, from: nil)
         // print("🖱️ [CAGrid] mouseDown at \(location)")
 
-        if let (item, index) = itemAt(location) {
+        if let (item, index) = interactiveItem(at: location) {
             // print("🖱️ [CAGrid] Hit item: \(item.name) at index \(index)")
             // Reopening a folder immediately after dismissal may be classified
             // as a double click by AppKit; it is still a complete open gesture.
@@ -281,13 +234,36 @@ extension CAGridView {
                 longPressTimer = timer
             }
         } else {
-            // 点击空白区域 - 开始页面拖拽模式
-            // print("🖱️ [CAGrid] Hit empty area, starting page drag")
-            isPageDragging = true
-            pageDragStartX = location.x
-            pageDragStartOffset = scrollOffset
-            dragStartPoint = location
+            beginPageDrag(at: location)
         }
+    }
+
+    func interactiveItem(at point: CGPoint) -> (LaunchpadItem, Int)? {
+        let stride = bounds.width + pageSpacing
+        guard bounds.contains(point), stride > 0, itemsPerPage > 0 else { return nil }
+        let position = CGPoint(x: point.x - scrollOffset, y: point.y)
+        let page = Int(floor(position.x / stride))
+        guard let cells = iconLayers[safe: page] else { return nil }
+        for (offset, cell) in cells.enumerated() {
+            let index = page * itemsPerPage + offset
+            guard items.indices.contains(index), abs(position.x - cell.position.x) <= iconSize / 2 + 1,
+                  abs(position.y - cell.position.y) <= cell.bounds.height / 2 else { continue }
+            if case .empty = items[index] { continue }
+            if iconHitTest.contains(position, in: cell) { return (items[index], index) }
+        }
+        return nil
+    }
+
+    func beginPageDrag(at location: CGPoint) {
+        isDragging = false
+        isScrollAnimating = false
+        scrollVelocity = 0
+        isPageDragging = true
+        pageDragStartX = location.x
+        pageDragStartOffset = scrollOffset
+        dragStartPoint = location
+        pageDragMoved = false
+        clearHover()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -297,6 +273,7 @@ extension CAGridView {
         // 页面拖拽模式
         if isPageDragging {
             let deltaX = location.x - pageDragStartX
+            if hypot(deltaX, location.y - dragStartPoint.y) >= 5 { pageDragMoved = true }
             var newOffset = pageDragStartOffset + deltaX
 
             // 橡皮筋效果 - 在边界处添加阻力
@@ -376,7 +353,7 @@ extension CAGridView {
             }
 
             // 如果没有实际拖动（只是点击），则关闭窗口
-            if abs(totalDrag) < 5 {
+            if !pageDragMoved && hypot(totalDrag, location.y - dragStartPoint.y) < 5 {
                 onEmptyAreaClicked?()
                 return
             }
@@ -393,7 +370,7 @@ extension CAGridView {
             setPressedIndex(nil)
 
             // 检查是否在同一个 item 上释放
-            if let (item, index) = itemAt(location), index == idx {
+            if let (item, index) = interactiveItem(at: location), index == idx {
                 if isBatchSelectionMode {
                     if case .app(let app) = item {
                         toggleBatchSelection(forAppPath: app.url.path)
@@ -1559,72 +1536,4 @@ extension CAGridView {
         externalAppDragSessionActive = false
         AppDelegate.shared?.endExternalSystemDragSession()
     }
-
-    func itemAt(_ point: CGPoint) -> (LaunchpadItem, Int)? {
-        let pageWidth = bounds.width
-        let pageHeight = bounds.height
-        let adjustedX = point.x - scrollOffset
-
-        // 计算点击的页面
-        let pageStride = pageWidth + pageSpacing
-        let pageIndex = Int(floor(adjustedX / pageStride))
-        guard pageIndex >= 0 && pageIndex < pageCount else { return nil }
-
-        let availableWidth = max(0, pageWidth - contentInsets.left - contentInsets.right)
-        let availableHeight = max(0, pageHeight - contentInsets.top - contentInsets.bottom)
-        let totalColumnSpacing = columnSpacing * CGFloat(max(columns - 1, 0))
-        let totalRowSpacing = rowSpacing * CGFloat(max(rows - 1, 0))
-        let usableWidth = max(0, availableWidth - totalColumnSpacing)
-        let usableHeight = max(0, availableHeight - totalRowSpacing)
-        let cellWidth = usableWidth / CGFloat(max(columns, 1))
-        let cellHeight = usableHeight / CGFloat(max(rows, 1))
-        let strideX = cellWidth + columnSpacing
-        let strideY = cellHeight + rowSpacing
-
-        // 计算点击位置相对于当前页的坐标
-        let pageX = adjustedX - CGFloat(pageIndex) * pageStride
-        guard pageX >= 0, pageX <= pageWidth else { return nil }
-        let localX = pageX - contentInsets.left
-        let localY = pageHeight - point.y - contentInsets.top
-
-        guard localX >= 0, localY >= 0 else { return nil }
-        guard localX < availableWidth, localY < availableHeight else { return nil }
-
-        let col = Int(localX / strideX)
-        let row = Int(localY / strideY)
-
-        guard col >= 0, col < columns, row >= 0, row < rows else { return nil }
-
-        let cellOriginX = CGFloat(col) * strideX
-        let cellOriginY = CGFloat(row) * strideY
-        let cellLocalX = localX - cellOriginX
-        let cellLocalY = localY - cellOriginY
-
-        guard cellLocalX >= 0, cellLocalX <= cellWidth else { return nil }
-        guard cellLocalY >= 0, cellLocalY <= cellHeight else { return nil }
-
-        let localIndex = row * columns + col
-        let globalIndex = pageIndex * itemsPerPage + localIndex
-
-        guard globalIndex < items.count else { return nil }
-
-        // 检查是否点击在图标+标签区域内（不是单元格的空白部分）
-        let actualIconSize = iconSize
-        let labelHeight: CGFloat = showLabels ? IconLabelLayout.height(fontSize: labelFontSize) : 0
-        let labelTopSpacing: CGFloat = showLabels ? IconLabelLayout.layerSpacing : 0
-        let totalItemHeight = actualIconSize + labelTopSpacing + labelHeight
-
-        // 图标+标签区域居中于单元格
-        let itemStartX = (cellWidth - actualIconSize) / 2
-        let itemEndX = itemStartX + actualIconSize
-        let itemStartY = (cellHeight - totalItemHeight) / 2
-        let itemEndY = itemStartY + totalItemHeight
-
-        // 检查是否在图标+标签区域内
-        guard cellLocalX >= itemStartX && cellLocalX <= itemEndX else { return nil }
-        guard cellLocalY >= itemStartY && cellLocalY <= itemEndY else { return nil }
-
-        return (items[globalIndex], globalIndex)
-    }
-
 }

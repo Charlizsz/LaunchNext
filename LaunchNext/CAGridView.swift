@@ -175,6 +175,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
 
     // 鼠标拖拽翻页
     var isPageDragging = false
+    var pageDragMoved = false
     var pageDragStartX: CGFloat = 0
     var pageDragStartOffset: CGFloat = 0
 
@@ -193,6 +194,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
     let debugScrollMismatch = false
     var externalDragActive = false
     var externalAppDragSessionActive = false
+    let iconHitTest = IconHitTest()
     var hoveredIndex: Int?
     var selectedIndex: Int?
     var hoverTrackingArea: NSTrackingArea?
@@ -386,6 +388,9 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         // 不再移除监听器 - 让它保持活跃，这样窗口重新显示时就能立即使用
         // removeScrollEventMonitor()
         wasWindowVisible = false
+        isPageDragging = false
+        isDragging = false
+        wheelAccumulatedDelta = 0
         finishFolderDissolve()
         finishDragLanding()
         removeFolderCreationHighlight()
@@ -428,22 +433,12 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
             return
         }
 
-        let myInstanceId = self.instanceId
-
         scrollEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self = self else { return event }
-            guard !self.isContextMenuTracking else { return event }
-            guard self.isScrollEnabled else { return event }
-            guard let window = self.window else { return event }
-            
-            // 只在窗口可见且是 key window 时处理
-            guard window.isVisible && window.isKeyWindow else { return event }
-            
-            // 检查事件是否在视图范围内
-            let locationInWindow = event.locationInWindow
-            let locationInView = self.convert(locationInWindow, from: nil)
-            guard self.bounds.contains(locationInView) else { return event }
-            
+            guard let self, let window = self.window, event.window === window,
+                  window.isVisible, window.contentLayoutRect.contains(event.locationInWindow),
+                  self.isScrollEnabled, !self.isContextMenuTracking,
+                  (window as? BorderlessWindow)?.folderHost?.isPresentingFolder != true else { return event }
+
             self.handleScrollWheel(with: event)
             // 消费事件，不再传递，防止双重处理
             return nil
@@ -653,6 +648,7 @@ final class CAGridView: NSView, CALayerDelegate, NSDraggingSource {
         layoutRevealPageMotion = nil
         let newPage = max(0, min(pageCount - 1, page))
         let pageChanged = newPage != currentPage
+        if pageChanged { clearHover() }
         if pageChanged, isDraggingItem, !isBatchDragging {
             // The previous page's highlight must not survive into a drop on
             // another page without a new, visible preview there.

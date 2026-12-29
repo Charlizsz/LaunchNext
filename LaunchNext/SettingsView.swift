@@ -3644,14 +3644,14 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    Slider(value: indicatorOffsetBinding(for: entry.id), in: 0...80, step: 1)
+                    Slider(value: indicatorOffsetBinding(for: entry.id), in: CompactWindowLayout.indicatorSpacingRange, step: 1)
 
                     HStack {
                         Text("0").font(.footnote)
                         Spacer()
                         Text(String(format: "%.0f", offsetValue)).font(.footnote.monospacedDigit())
                         Spacer()
-                        Text("80").font(.footnote)
+                        Text(CompactWindowLayout.indicatorSpacingRange.upperBound.formatted()).font(.footnote)
                     }
                 }
             }
@@ -5592,13 +5592,13 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
                         layoutModeScopeControl()
                     }
                 }
-                Slider(value: scopedPageIndicatorOffsetBinding(), in: 0...80, step: 1)
+                Slider(value: scopedPageIndicatorOffsetBinding(), in: CompactWindowLayout.indicatorSpacingRange, step: 1)
                 HStack {
                     Text("0").font(.footnote)
                     Spacer()
                     Text(String(format: "%.0f", appStore.scopedPageIndicatorOffset(for: selectedAppearanceLayoutMode))).font(.footnote)
                     Spacer()
-                    Text("80").font(.footnote)
+                    Text(CompactWindowLayout.indicatorSpacingRange.upperBound.formatted()).font(.footnote)
                 }
             }
             .disabled(selectedScopePerDisplayEnabled)

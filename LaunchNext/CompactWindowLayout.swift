@@ -2,14 +2,37 @@ import CoreGraphics
 
 enum CompactWindowLayout {
     static let edgeInset: CGFloat = 16
+
+    // The header and grid share a fixed boundary. Split the room above the
+    // first visible icon, accounting for the label block below each icon.
+    static func toolbarInsets(margin: CGFloat, rowHeight: CGFloat, iconSize: CGFloat,
+                              labelSpace: CGFloat) -> (top: CGFloat, bottom: CGFloat) {
+        let space = 4 * edgeInset + margin
+        let iconTop = (rowHeight - labelSpace - 0.8 * iconSize) / 2
+        let top = min(space, max(0, (space + iconTop) / 2))
+        return (top, space - top)
+    }
+
     static let indicatorHeight: CGFloat = 28
 
-    // The single-page grid already ends two insets above the bottom edge.
-    // Keep that entire region fixed and extend only the lower edge.
-    static func withIndicator(_ base: CGRect, in visible: CGRect, spacing: CGFloat?) -> CGRect {
+    static let indicatorSpacingRange: ClosedRange<Double> = 0...120
+
+    static func indicatorFooter(spacing: CGFloat) -> CGFloat {
+        // Leave 4 pt on each side of the hover capsule even at zero extra spacing.
+        indicatorHeight + 2 * (4 + max(0, spacing.rounded()))
+    }
+
+    static func gridBottomInset(margin: CGFloat) -> CGFloat {
+        2 * edgeInset + margin
+    }
+
+    // Replace the existing lower margin instead of stacking a second one
+    // underneath. Only the bottom edge moves, even for a tall custom window.
+    static func withIndicator(_ base: CGRect, in visible: CGRect, spacing: CGFloat?,
+                              verticalMargin: CGFloat = 0) -> CGRect {
         guard let spacing else { return base }
-        let extra = indicatorHeight + 2 * max(0, spacing.rounded())
-        let height = min(visible.height, base.height + extra)
+        let gridBottom = base.height - gridBottomInset(margin: verticalMargin)
+        let height = min(visible.height, gridBottom + indicatorFooter(spacing: spacing))
         return CGRect(x: base.minX, y: max(visible.minY, base.maxY - height),
                       width: base.width, height: height)
     }

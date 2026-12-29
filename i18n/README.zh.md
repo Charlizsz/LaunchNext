@@ -6,7 +6,7 @@
 
 本分支新增双行应用名称、独立的文件夹列数/图标大小/行间距设置、可移动设置窗口和原生文件夹滚动条，并修复文件夹背景悬停与展开/收起动画问题。详见[完整改动说明](../Documentation/FORK_CHANGES.zh-CN.md)及[本地构建说明](../Documentation/LOCAL_BUILD.md)。
 
-**[LaunchNext 2.5.0-C](https://github.com/Charlizsz/LaunchNext/releases/tag/v2.5.0-C)** 支持独立调节窗口宽高、分页指示器留白和液态玻璃强度，改善描边可见度，并修复空白页和收起文件夹后的点击问题。适用于 Apple Silicon 和 macOS 26 及以上。下方 Homebrew 安装说明仍属于上游版本。
+**[LaunchNext 2.5.2-C](https://github.com/Charlizsz/LaunchNext/releases/tag/v2.5.2-C)** 修复翻页时鼠标穿透和应用名称误触的问题。拖出应用后只剩一个应用的文件夹会自动解散。分页条更紧凑，调节窗口高度时搜索栏会自动居中。适用于 Apple Silicon 和 macOS 26 及以上。下方 Homebrew 安装说明仍属于上游版本。
 
 ## 📥 下载
 

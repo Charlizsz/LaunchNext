@@ -73,6 +73,21 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(frame.size, screen.size)
     }
 
+    func testToolbarCentersAboveFirstRowWithoutMovingTheGrid() {
+        for delta in [-40, 0, 63, 180, 480] {
+            let margin = CGFloat(delta) / 2
+            for icon: CGFloat in [60, 88, 115] {
+                for label: CGFloat in [0, 38, 46] {
+                    let insets = CompactWindowLayout.toolbarInsets(margin: margin, rowHeight: 100,
+                                                                   iconSize: icon, labelSpace: label)
+                    let visibleGap = insets.bottom + (100 - label - 0.8 * icon) / 2
+                    XCTAssertEqual(insets.top, visibleGap, accuracy: 0.001)
+                    XCTAssertEqual(insets.top + insets.bottom, 64 + margin, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
     func testPaginationOnlyExtendsBottomAndRestoresSinglePage() {
         let screen = CGRect(x: -2560, y: 32, width: 2560, height: 1440)
         let base = CompactWindowLayout.frame(in: screen, minimum: minimum, maximumHeight: 660)
@@ -84,6 +99,23 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(large.width, base.width)
         XCTAssertEqual(large.height - small.height, 24)
         XCTAssertEqual(CompactWindowLayout.withIndicator(base, in: screen, spacing: nil), base)
+    }
+
+    func testTightFooterReusesBottomMarginWithoutMovingGrid() {
+        let screen = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let reference = CompactWindowLayout.frame(in: screen, minimum: minimum)
+        for delta in [-40, 0, 63, 120] {
+            let base = CompactWindowLayout.adjusted(reference, in: screen, widthDelta: 0, heightDelta: delta)
+            let margin = CGFloat(delta) / 2
+            let gridBottom = base.minY + 32 + margin
+            for spacing: CGFloat in [0, 1, 27, 80, 120] {
+                let multi = CompactWindowLayout.withIndicator(base, in: screen, spacing: spacing, verticalMargin: margin)
+                XCTAssertEqual(multi.maxY, base.maxY)
+                XCTAssertEqual(multi.width, base.width)
+                XCTAssertEqual(gridBottom - multi.minY, 36 + 2 * spacing)
+            }
+            XCTAssertEqual(CompactWindowLayout.withIndicator(base, in: screen, spacing: nil, verticalMargin: margin), base)
+        }
     }
 
     func testFooterUsesSpaceAboveOnlyWhenNecessary() {
@@ -103,10 +135,10 @@ final class CompactWindowLayoutTests: XCTestCase {
         XCTAssertEqual(wide.insetBy(dx: 50, dy: 0), base)
         let short = CompactWindowLayout.adjusted(base, in: screen, widthDelta: 0, heightDelta: -32)
         XCTAssertEqual(short.insetBy(dx: 0, dy: -16), base)
-        let multi = CompactWindowLayout.withIndicator(short, in: screen, spacing: 16)
+        let multi = CompactWindowLayout.withIndicator(short, in: screen, spacing: 16, verticalMargin: -16)
         XCTAssertEqual(multi.maxY, short.maxY)
         XCTAssertEqual(multi.width, short.width)
-        XCTAssertEqual(multi.height, short.height + 60)
+        XCTAssertEqual(multi.height, short.height + 52)
         XCTAssertEqual(CompactWindowLayout.adjusted(base, in: screen, widthDelta: 0, heightDelta: 0), base)
     }
 

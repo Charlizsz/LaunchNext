@@ -11,9 +11,22 @@ extension Notification.Name {
     static let launchpadWindowHidden = Notification.Name("LaunchpadWindowHidden")
 }
 
+// Glass and SwiftUI decorations do not reliably contribute to WindowServer's
+// mouse mask. Keep a real AppKit surface above the material, independent of
+// page contents. AppKit still routes events to the controls underneath.
+private final class LauncherMouseSurface: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.01).setFill()
+        dirtyRect.fill()
+    }
+}
+
 class BorderlessWindow: NSWindow {
     weak var folderHost: CAFolderPresentationHost?
     private var consumingFolderClick = false
+    private weak var pageDragGrid: CAGridView?
     private(set) var pressBeganWithFolder = false
 
     override func sendEvent(_ event: NSEvent) {
@@ -26,7 +39,35 @@ class BorderlessWindow: NSWindow {
             pressBeganWithFolder = AppDelegate.shared?.appStore.openFolder != nil
                 || folderHost?.isPresentingFolder == true
             consumingFolderClick = folderHost?.consumeBackdropPress(event) == true
+            pageDragGrid = nil
             if consumingFolderClick { return }
+            // Capture blank grid slots and side margins before the hosting
+            // view can start a selection. Keep buttons and the search field native.
+            if !pressBeganWithFolder, let grid = folderHost?.controller?.grid,
+               grid.window === self, grid.pageCount > 1, grid.isScrollEnabled,
+               !grid.isContextMenuTracking, !grid.isDraggingItem, !grid.externalDragActive,
+               !grid.externalAppDragSessionActive, contentLayoutRect.contains(event.locationInWindow) {
+                let local = grid.convert(event.locationInWindow, from: nil)
+                let footer = grid.convert(grid.bounds, to: nil).minY
+                let point = event.locationInWindow
+                let overDots = abs(point.x - contentLayoutRect.midX) <= CGFloat(grid.pageCount) * 8 + 10
+                    && abs(point.y - footer / 2) <= CompactWindowLayout.indicatorHeight / 2 + 1
+                let inGridBand = local.y >= grid.bounds.minY && local.y < grid.bounds.maxY
+                let inFooter = AppDelegate.shared?.appStore.isFullscreenMode == false && point.y < footer && !overDots
+                if (inGridBand || inFooter), grid.interactiveItem(at: local) == nil {
+                    pageDragGrid = grid
+                    grid.beginPageDrag(at: local)
+                    return
+                }
+            }
+        case .leftMouseDragged where pageDragGrid != nil:
+            pageDragGrid?.mouseDragged(with: event)
+            return
+        case .leftMouseUp where pageDragGrid != nil:
+            let grid = pageDragGrid
+            pageDragGrid = nil
+            grid?.mouseUp(with: event)
+            return
         case .leftMouseDragged where consumingFolderClick:
             return
         case .leftMouseUp where consumingFolderClick:
@@ -1414,12 +1455,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
         if let window { updateMinimumWindowSize(window, for: screen) }
         
         configureModelLayerIfNeeded()
+        let content = NSView(frame: NSRect(origin: .zero, size: rect.size))
+        content.wantsLayer = true
+        window?.contentView = content
+        let hosting: NSView
         if let container = modelContainer {
-            window?.contentView = NSHostingView(rootView: LaunchpadView(appStore: appStore).modelContainer(container))
+            hosting = NSHostingView(rootView: LaunchpadView(appStore: appStore).modelContainer(container))
         } else {
-            window?.contentView = NSHostingView(rootView: LaunchpadView(appStore: appStore))
+            hosting = NSHostingView(rootView: LaunchpadView(appStore: appStore))
         }
-        
+        hosting.frame = content.bounds
+        hosting.autoresizingMask = [.width, .height]
+        content.addSubview(hosting)
+
+        let surface = LauncherMouseSurface(frame: content.bounds)
+        surface.autoresizingMask = [.width, .height]
+        surface.wantsLayer = true
+        content.addSubview(surface, positioned: .above, relativeTo: hosting)
         applyCornerRadius()
         window?.alphaValue = 0
         window?.contentView?.alphaValue = 0
@@ -1691,9 +1743,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSGestureR
     }
 
     private func calculateContentRect(for screen: NSScreen) -> NSRect {
+        let base = singlePageFrame(for: screen)
+        guard hasPaginationFooter else { return base }
+        let margin = (base.height - gridReferenceFrame(for: screen).height) / 2
         let spacing = appStore.effectivePageIndicatorOffset(for: AppStore.screenIdentifier(for: screen))
-        return CompactWindowLayout.withIndicator(singlePageFrame(for: screen), in: screen.visibleFrame,
-                                                 spacing: hasPaginationFooter ? CGFloat(spacing) : nil)
+        return CompactWindowLayout.withIndicator(base, in: screen.visibleFrame,
+                                                 spacing: CGFloat(spacing), verticalMargin: margin)
     }
 
     func singlePageFrame(for screen: NSScreen) -> NSRect {
